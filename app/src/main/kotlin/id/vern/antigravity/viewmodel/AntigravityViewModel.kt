@@ -1656,6 +1656,9 @@ class AntigravityViewModel : ViewModel() {
         }
     }
 
+    fun isAnyConversationExecuting(): Boolean =
+        executingConversations.values.any { it } || EngineExecutor.isAgyRunning()
+
     fun stopAiExecution() {
         val targetConvId = activeConversationId.value
         addLog("Chat", "AI generation stopped by user (conv=${targetConvId ?: "all"})")

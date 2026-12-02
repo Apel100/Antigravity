@@ -1,5 +1,7 @@
 package id.vern.antigravity.ui.components
 
+import id.vern.antigravity.ui.theme.SemanticColors
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -144,7 +146,7 @@ fun InstallationProgressDialog(
                             val textColor = when {
                                 line.isCommand -> AntigravityGreen
                                 line.isError || line.text.contains("error", ignoreCase = true) || line.text.contains("failed", ignoreCase = true) || line.text.contains("fatal", ignoreCase = true) -> AntigravityRed
-                                else -> Color(0xFFCBD5E1)
+                                else -> SemanticColors.TextSlate
                             }
                             Text(
                                 text = line.text,

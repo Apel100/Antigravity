@@ -1,5 +1,7 @@
 package id.vern.antigravity.ui.components
 
+import id.vern.antigravity.ui.theme.SemanticColors
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -64,7 +66,7 @@ fun LogViewer(
         Column(modifier = Modifier.padding(12.dp)) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = Color(0xFF090D14),
+                color = SemanticColors.TerminalBg,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(280.dp)
@@ -77,7 +79,7 @@ fun LogViewer(
                         Text(
                             text = stringResource(id = R.string.settings_logs_empty),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFF64748B),
+                            color = SemanticColors.TextSlateDark,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 9.sp
                         )
@@ -98,7 +100,7 @@ fun LogViewer(
                                 ) {
                                     Text(
                                         text = log.formattedTime,
-                                        color = Color(0xFF64748B),
+                                        color = SemanticColors.TextSlateDark,
                                         fontSize = 9.sp,
                                         fontFamily = FontFamily.Monospace
                                     )
@@ -113,7 +115,7 @@ fun LogViewer(
                                 }
                                 Text(
                                     text = log.message,
-                                    color = if (log.isError) Color(0xFFFCA5A5) else Color(0xFFE2E8F0),
+                                    color = if (log.isError) Color(0xFFFCA5A5) else SemanticColors.TextSlateLight,
                                     fontSize = 9.sp,
                                     lineHeight = 13.sp,
                                     fontFamily = FontFamily.Monospace,

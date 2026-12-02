@@ -1,5 +1,7 @@
 package id.vern.antigravity.ui.components
 
+import id.vern.antigravity.ui.theme.SemanticColors
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -491,8 +493,8 @@ fun ModelSelectorDialog(
                     allQuotaBuckets.minOfOrNull { it.percentage }
                 }
                 val usageIconColor = when {
-                    hasZeroQuota -> Color(0xFFEF5350)
-                    lowestQuotaPct != null && lowestQuotaPct < 50 -> Color(0xFFFFB300)
+                    hasZeroQuota -> SemanticColors.StatusError
+                    lowestQuotaPct != null && lowestQuotaPct < 50 -> SemanticColors.StatusWarning
                     else -> AntigravityGreen
                 }
 
@@ -750,9 +752,9 @@ private fun QuotaLimitItemRow(
             ) {
                 val sweepAngle = (percentage / 100f) * 360f
                 val strokeColor = when {
-                    disabled -> Color(0xFF3F3F46)
-                    percentage == 0 -> Color(0xFFEF5350)
-                    percentage < 50 -> Color(0xFFFFB300)
+                    disabled -> SemanticColors.DarkChipBorder
+                    percentage == 0 -> SemanticColors.StatusError
+                    percentage < 50 -> SemanticColors.StatusWarning
                     else -> AntigravityGreen
                 }
                 Canvas(
@@ -761,7 +763,7 @@ private fun QuotaLimitItemRow(
                         .padding(2.dp)
                 ) {
                     drawArc(
-                        color = Color(0xFF27272A),
+                        color = SemanticColors.DarkChipBg,
                         startAngle = -90f,
                         sweepAngle = 360f,
                         useCenter = false,

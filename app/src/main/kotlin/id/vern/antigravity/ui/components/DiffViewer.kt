@@ -1,5 +1,7 @@
 package id.vern.antigravity.ui.components
 
+import id.vern.antigravity.ui.theme.SemanticColors
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -134,7 +136,7 @@ fun DiffViewer(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0D1117))
+                .background(SemanticColors.CodeBg)
                 .horizontalScroll(hScroll)
         ) {
             items(diffLines) { line ->
@@ -147,7 +149,7 @@ fun DiffViewer(
                 val textColor = when (line.type) {
                     DiffLineType.ADDED -> Color(0xFF7EE787)
                     DiffLineType.REMOVED -> Color(0xFFFFA198)
-                    DiffLineType.UNCHANGED -> Color(0xFFC9D1D9)
+                    DiffLineType.UNCHANGED -> SemanticColors.TextGithubLight
                 }
 
                 val marker = when (line.type) {
@@ -168,14 +170,14 @@ fun DiffViewer(
                         text = line.oldLineNum?.toString() ?: "",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
-                        color = Color(0xFF6E7681),
+                        color = SemanticColors.TextDim,
                         modifier = Modifier.width(36.dp)
                     )
                     Text(
                         text = line.newLineNum?.toString() ?: "",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
-                        color = Color(0xFF6E7681),
+                        color = SemanticColors.TextDim,
                         modifier = Modifier.width(36.dp)
                     )
                     Text(

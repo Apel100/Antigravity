@@ -256,6 +256,8 @@ object TerminalSessionManager {
         }
     }
 
+    fun isAgyActive(): Boolean = EngineExecutor.isAgyRunning()
+
     fun restartShell() {
         killCurrentProcess()
         clear()

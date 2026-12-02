@@ -1,5 +1,7 @@
 package id.vern.antigravity.ui.components
 
+import id.vern.antigravity.ui.theme.SemanticColors
+
 import id.vern.antigravity.util.ExternalFileOpener
 
 import android.content.ClipData
@@ -607,7 +609,7 @@ fun ChatBubble(
                                             text = message.commandOutput ?: "",
                                             fontFamily = FontFamily.Monospace,
                                             fontSize = 11.sp,
-                                            color = if (isErrorOutput) AntigravityRed else Color(0xFFD4D4D4),
+                                            color = if (isErrorOutput) AntigravityRed else SemanticColors.TextCode,
                                             lineHeight = 15.sp
                                         )
                                     }
@@ -802,7 +804,7 @@ fun ChatBubble(
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
                             ),
-                            color = Color(0xFF4CAF50)
+                            color = SemanticColors.StatusSuccess
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
@@ -812,7 +814,7 @@ fun ChatBubble(
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
                             ),
-                            color = Color(0xFFEF5350)
+                            color = SemanticColors.StatusError
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Icon(
@@ -970,14 +972,14 @@ fun ReviewChangesDialog(
                                             Text(
                                                 text = stringResource(R.string.chat_status_deleted),
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = Color(0xFFEF5350)
+                                                color = SemanticColors.StatusError
                                             )
                                         }
                                         "A" -> {
                                             Text(
                                                 text = stringResource(R.string.chat_status_added),
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = Color(0xFF4CAF50)
+                                                color = SemanticColors.StatusSuccess
                                             )
                                         }
                                         else -> {
@@ -985,7 +987,7 @@ fun ReviewChangesDialog(
                                                 if (file.additions > 0) {
                                                     Text(
                                                         text = "+${file.additions}",
-                                                        color = Color(0xFF4CAF50),
+                                                        color = SemanticColors.StatusSuccess,
                                                         style = MaterialTheme.typography.labelSmall.copy(
                                                             fontWeight = FontWeight.Bold,
                                                             fontFamily = FontFamily.Monospace
@@ -996,7 +998,7 @@ fun ReviewChangesDialog(
                                                 if (file.deletions > 0) {
                                                     Text(
                                                         text = "-${file.deletions}",
-                                                        color = Color(0xFFEF5350),
+                                                        color = SemanticColors.StatusError,
                                                         style = MaterialTheme.typography.labelSmall.copy(
                                                             fontWeight = FontWeight.Bold,
                                                             fontFamily = FontFamily.Monospace
@@ -1026,7 +1028,7 @@ fun ReviewChangesDialog(
                                     Column(modifier = Modifier.fillMaxWidth()) {
                                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
                                         Surface(
-                                            color = Color(0xFF0F1115),
+                                            color = SemanticColors.DarkCardSurface,
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .heightIn(max = 240.dp)
@@ -1050,7 +1052,7 @@ fun ReviewChangesDialog(
                                                             diffLine.startsWith("@@") -> {
                                                                 Color(0xFF1E2838) to Color(0xFF64B5F6)
                                                             }
-                                                            else -> Color.Transparent to Color(0xFFD4D4D4)
+                                                            else -> Color.Transparent to SemanticColors.TextCode
                                                         }
 
                                                         Text(
@@ -1271,7 +1273,7 @@ fun AgentExecutionStepsView(
                             if (parts.size >= 2 && parts[0].startsWith("+") && parts[1].startsWith("-")) {
                                 Text(
                                     text = parts[0],
-                                    color = Color(0xFF4CAF50),
+                                    color = SemanticColors.StatusSuccess,
                                     fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold
@@ -1279,7 +1281,7 @@ fun AgentExecutionStepsView(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = parts[1],
-                                    color = Color(0xFFEF5350),
+                                    color = SemanticColors.StatusError,
                                     fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold
@@ -1287,7 +1289,7 @@ fun AgentExecutionStepsView(
                             } else {
                                 Text(
                                     text = step.diff,
-                                    color = Color(0xFF4CAF50),
+                                    color = SemanticColors.StatusSuccess,
                                     fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold
@@ -1396,7 +1398,7 @@ fun AgentExecutionStepsView(
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
-                                    color = Color(0xFF0F1115),
+                                    color = SemanticColors.DarkCardSurface,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(max = 260.dp)
@@ -1421,7 +1423,7 @@ fun AgentExecutionStepsView(
                                             text = displayCmd,
                                             fontFamily = FontFamily.Monospace,
                                             fontSize = 10.5.sp,
-                                            color = Color(0xFFD4D4D4),
+                                            color = SemanticColors.TextCode,
                                             lineHeight = 14.sp
                                         )
                                     }
@@ -1464,21 +1466,21 @@ fun FileBadge(
     val cleanName = fileName.trim().removeSurrounding("\"").removeSurrounding("'")
     val ext = cleanName.substringAfterLast('.', "").lowercase()
     val (label, bg) = when {
-        cleanName.equals("Dockerfile", ignoreCase = true) -> "DK" to Color(0xFF0288D1)
-        cleanName.equals("Makefile", ignoreCase = true) -> "MK" to Color(0xFF78909C)
+        cleanName.equals("Dockerfile", ignoreCase = true) -> "DK" to SemanticColors.AccentDartBlue
+        cleanName.equals("Makefile", ignoreCase = true) -> "MK" to SemanticColors.TextGutter
         ext == "py" -> "🐍" to Color(0xFF388E3C)
         ext in listOf("sh", "bash", "zsh") -> ">_" to Color(0xFF00897B)
-        ext in listOf("kt", "kts", "gradle") -> "Kt" to Color(0xFF7F52FF)
+        ext in listOf("kt", "kts", "gradle") -> "Kt" to SemanticColors.AccentKotlinPurple
         ext == "java" -> "J" to Color(0xFFE53935)
         ext in listOf("yml", "yaml") -> "Yml" to Color(0xFFE65100)
-        ext == "md" -> "MD" to Color(0xFF0288D1)
+        ext == "md" -> "MD" to SemanticColors.AccentDartBlue
         ext == "json" -> "{}" to Color(0xFF43A047)
         ext == "xml" -> "<>" to Color(0xFFFB8C00)
         ext in listOf("html", "htm") -> "web" to Color(0xFFE64A19)
         ext == "css" -> "CSS" to Color(0xFF1976D2)
         ext in listOf("js", "ts", "jsx", "tsx") -> "JS" to Color(0xFFFBC02D)
         ext in listOf("c", "cpp", "h", "hpp") -> "C++" to Color(0xFF00838F)
-        else -> "F" to Color(0xFF78909C)
+        else -> "F" to SemanticColors.TextGutter
     }
 
     if (label == "🐍") {

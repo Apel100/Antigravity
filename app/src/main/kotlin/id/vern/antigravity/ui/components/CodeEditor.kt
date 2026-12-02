@@ -1,5 +1,7 @@
 package id.vern.antigravity.ui.components
 
+import id.vern.antigravity.ui.theme.SemanticColors
+
 import id.vern.antigravity.util.ExternalFileOpener
 
 import androidx.compose.animation.AnimatedContent
@@ -354,7 +356,7 @@ fun CodeEditor(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(if (isDark) Color(0xFF0D1117) else Color.White)
+                                .background(if (isDark) SemanticColors.CodeBg else Color.White)
                         ) {
                             AndroidView(
                                 factory = { ctx ->
@@ -555,7 +557,7 @@ fun CodeEditor(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color(0xFF0D1117)),
+                                .background(SemanticColors.CodeBg),
                             contentAlignment = Alignment.Center
                         ) {
                             AsyncImage(
@@ -584,14 +586,14 @@ fun CodeEditor(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xFF0D1117))
+                        .background(SemanticColors.CodeBg)
                 ) {
                     Column(
                         modifier = Modifier
                             .width(44.dp)
                             .fillMaxHeight()
                             .verticalScroll(vScroll)
-                            .background(Color(0xFF161B22))
+                            .background(SemanticColors.CodeSurface)
                             .padding(vertical = 8.dp),
                         horizontalAlignment = Alignment.End
                     ) {
@@ -599,7 +601,7 @@ fun CodeEditor(
                             text = lineNumbersText,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp,
-                            color = Color(0xFF6E7681),
+                            color = SemanticColors.TextDim,
                             lineHeight = 18.sp,
                             textAlign = TextAlign.End,
                             modifier = Modifier.fillMaxWidth().padding(end = 4.dp)
@@ -646,7 +648,7 @@ fun CodeEditor(
             exit = shrinkVertically() + fadeOut()
         ) {
             Surface(
-                color = Color(0xFF161B22),
+                color = SemanticColors.CodeSurface,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -671,7 +673,7 @@ fun CodeEditor(
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFFC9D1D9),
+                                color = SemanticColors.TextGithubLight,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                             )
                         }
@@ -718,7 +720,7 @@ class SyntaxHighlighterTransformation(private val ext: String) : VisualTransform
             val commentRegex = "(//[^\n]*|#[^\n]*)".toRegex()
             commentRegex.findAll(str).forEach { match ->
                 addStyle(
-                    style = SpanStyle(color = Color(0xFF8B949E)),
+                    style = SpanStyle(color = SemanticColors.TextSubtle),
                     start = match.range.first,
                     end = match.range.last + 1
                 )

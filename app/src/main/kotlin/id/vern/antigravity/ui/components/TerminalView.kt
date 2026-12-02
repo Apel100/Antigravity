@@ -1,5 +1,7 @@
 package id.vern.antigravity.ui.components
 
+import id.vern.antigravity.ui.theme.SemanticColors
+
 import android.content.Context
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -75,7 +77,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.os.Handler
 import android.os.Looper
-import id.vern.antigravity.executor.EngineExecutor
 import id.vern.antigravity.service.ForegroundNotification
 import id.vern.antigravity.ui.theme.AntigravityRed
 import kotlinx.coroutines.launch
@@ -117,8 +118,7 @@ fun TerminalView(
 
     LaunchedEffect(Unit) {
         TerminalSessionManager.initIfNeeded()
-        val isAgyActive = EngineExecutor.isAgyRunning()
-        if (isAgyActive) {
+        if (TerminalSessionManager.isAgyActive()) {
             TerminalSessionManager.ensureAgyLiveSession(autoSwitch = true)
         } else if (TerminalSessionManager.currentSessionName.value == TerminalSessionManager.AGY_SESSION_NAME) {
             TerminalSessionManager.ensureBionicSession(autoSwitch = true)
@@ -129,50 +129,21 @@ fun TerminalView(
     fun executeTerminalCommand(cmd: String) {
         val trimmed = cmd.trim()
         if (trimmed.isEmpty() || isRunning) return
-
-        if (TerminalSessionManager.currentSessionName.value == TerminalSessionManager.AGY_SESSION_NAME) {
-            val isAgyRunning = EngineExecutor.isAgyRunning()
-            if (isAgyRunning) {
-                TerminalSessionManager.appendAgyLine("> $trimmed", isCommand = true)
-                EngineExecutor.writeToAgyStdin(trimmed)
-            } else {
-                TerminalSessionManager.appendAgyLine("> $trimmed", isCommand = true)
-                TerminalSessionManager.appendAgyLine(context.getString(R.string.terminal_agy_idle_hint), isError = true)
-            }
-            commandInput = ""
-            safeRequestFocus()
-            return
-        }
-
-        lines.add(TerminalLine(text = "$ $trimmed", isCommand = true))
-        TerminalSessionManager.sessionBuffers[TerminalSessionManager.currentSessionName.value]?.add(TerminalLine(text = "$ $trimmed", isCommand = true))
-        history.add(trimmed)
-        historyIndex = history.size
         commandInput = ""
-        isRunning = true
         safeRequestFocus()
-
-        coroutineScope.launch {
-            ForegroundNotification.trackCommand(context, trimmed) {
-                EngineExecutor.executeCommandWithUpdates(context, trimmed, TerminalSessionManager.currentWorkingDir) { line, isErr, isUpdate ->
-                    TerminalSessionManager.appendLine(line, isErr, isUpdate)
-                }
-            }
-            withContext(Dispatchers.Main) {
-                isRunning = false
-                safeRequestFocus()
-            }
+        TerminalSessionManager.runCommand(context, trimmed, coroutineScope) {
+            safeRequestFocus()
         }
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF090D14))
+            .background(SemanticColors.TerminalBg)
     ) {
         if (showHeader) {
             Surface(
-                color = Color(0xFF131924),
+                color = SemanticColors.TerminalHeaderBg,
                 modifier = Modifier.fillMaxWidth()
             ) {
             Row(
@@ -182,14 +153,14 @@ fun TerminalView(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val isAgyActive = TerminalSessionManager.currentSessionName.value == TerminalSessionManager.AGY_SESSION_NAME && EngineExecutor.isAgyRunning()
+                val isAgyActive = TerminalSessionManager.currentSessionName.value == TerminalSessionManager.AGY_SESSION_NAME && TerminalSessionManager.isAgyActive()
                 val isSessionBusy = isRunning || isAgyActive
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(if (isSessionBusy) AntigravityGreen else Color(0xFF64748B))
+                            .background(if (isSessionBusy) AntigravityGreen else SemanticColors.TextSlateDark)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -197,7 +168,7 @@ fun TerminalView(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFE2E8F0)
+                        color = SemanticColors.TextSlateLight
                     )
                 }
 
@@ -209,7 +180,7 @@ fun TerminalView(
                         Icon(
                             imageVector = Icons.Default.Clear,
                             contentDescription = stringResource(R.string.terminal_action_clear),
-                            tint = Color(0xFF94A3B8),
+                            tint = SemanticColors.TextMuted,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -234,9 +205,9 @@ fun TerminalView(
             items(lines, key = { it.id }) { line ->
                 val isErr = line.isError || line.text.contains("error:", ignoreCase = true) || line.text.contains("failed", ignoreCase = true) || line.text.contains("fatal:", ignoreCase = true)
                 val color = when {
-                    line.isCommand -> Color(0xFF38BDF8)
+                    line.isCommand -> SemanticColors.StatusInfo
                     isErr -> AntigravityRed
-                    else -> Color(0xFFE2E8F0)
+                    else -> SemanticColors.TextSlateLight
                 }
                 Text(
                     text = line.text,
@@ -261,7 +232,7 @@ fun TerminalView(
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
-                        color = if (isAgySession) Color(0xFF38BDF8) else AntigravityGreen
+                        color = if (isAgySession) SemanticColors.StatusInfo else AntigravityGreen
                     )
                     BasicTextField(
                         value = commandInput,
@@ -271,7 +242,7 @@ fun TerminalView(
                             fontSize = 12.sp,
                             color = Color(0xFFF8FAFC)
                         ),
-                        cursorBrush = SolidColor(if (isAgySession) Color(0xFF38BDF8) else AntigravityGreen),
+                        cursorBrush = SolidColor(if (isAgySession) SemanticColors.StatusInfo else AntigravityGreen),
                         visualTransformation = VisualTransformation.None,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, autoCorrectEnabled = false),
@@ -288,7 +259,7 @@ fun TerminalView(
         }
 
         Surface(
-            color = Color(0xFF131924),
+            color = SemanticColors.TerminalHeaderBg,
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -301,7 +272,7 @@ fun TerminalView(
             ) {
                 Surface(
                     shape = RoundedCornerShape(4.dp),
-                    color = Color(0xFF1E293B),
+                    color = SemanticColors.CodeSurfaceMuted,
                     modifier = Modifier.clickable {
                         TerminalSessionManager.killCurrentProcess()
                         safeRequestFocus()
@@ -312,14 +283,14 @@ fun TerminalView(
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
-                        color = Color(0xFFCBD5E1),
+                        color = SemanticColors.TextSlate,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
 
                 Surface(
                     shape = RoundedCornerShape(4.dp),
-                    color = Color(0xFF1E293B),
+                    color = SemanticColors.CodeSurfaceMuted,
                     modifier = Modifier.clickable {
                         if (history.isNotEmpty() && historyIndex > 0) {
                             historyIndex--
@@ -332,14 +303,14 @@ fun TerminalView(
                         text = "▲",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp,
-                        color = Color(0xFFCBD5E1),
+                        color = SemanticColors.TextSlate,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
 
                 Surface(
                     shape = RoundedCornerShape(4.dp),
-                    color = Color(0xFF1E293B),
+                    color = SemanticColors.CodeSurfaceMuted,
                     modifier = Modifier.clickable {
                         if (history.isNotEmpty() && historyIndex < history.size - 1) {
                             historyIndex++
@@ -355,14 +326,14 @@ fun TerminalView(
                         text = "▼",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp,
-                        color = Color(0xFFCBD5E1),
+                        color = SemanticColors.TextSlate,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
 
                 Surface(
                     shape = RoundedCornerShape(4.dp),
-                    color = Color(0xFF1E293B),
+                    color = SemanticColors.CodeSurfaceMuted,
                     modifier = Modifier.clickable {
                         safeRequestFocus()
                     }
@@ -371,14 +342,14 @@ fun TerminalView(
                         text = "◀",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp,
-                        color = Color(0xFFCBD5E1),
+                        color = SemanticColors.TextSlate,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
 
                 Surface(
                     shape = RoundedCornerShape(4.dp),
-                    color = Color(0xFF1E293B),
+                    color = SemanticColors.CodeSurfaceMuted,
                     modifier = Modifier.clickable {
                         safeRequestFocus()
                     }
@@ -387,7 +358,7 @@ fun TerminalView(
                         text = "▶",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp,
-                        color = Color(0xFFCBD5E1),
+                        color = SemanticColors.TextSlate,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
@@ -404,7 +375,7 @@ fun TerminalView(
                 quickShortcuts.forEach { shortcut ->
                     Surface(
                         shape = RoundedCornerShape(4.dp),
-                        color = Color(0xFF1E293B),
+                        color = SemanticColors.CodeSurfaceMuted,
                         modifier = Modifier.clickable {
                             executeTerminalCommand(shortcut)
                             safeRequestFocus()
@@ -414,7 +385,7 @@ fun TerminalView(
                             text = shortcut,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
-                            color = Color(0xFF38BDF8),
+                            color = SemanticColors.StatusInfo,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                         )
                     }

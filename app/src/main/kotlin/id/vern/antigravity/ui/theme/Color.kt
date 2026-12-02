@@ -59,3 +59,40 @@ val LightTextSecondary = Color(0xFF475569)
 val LightOutline = Color(0xFFD1D5DB)
 val LightOutlineVariant = Color(0xFFE5E7EB)
 
+/**
+ * Centralized semantic color tokens for code blocks, terminal, diff viewer,
+ * and status badges so UI components never hardcode raw hex literals.
+ */
+object SemanticColors {
+    // Surfaces (Code / Terminal / Dark Cards)
+    val TerminalBg = Color(0xFF090D14)
+    val TerminalHeaderBg = Color(0xFF131924)
+    val CodeBg = Color(0xFF0D1117)
+    val CodeSurface = Color(0xFF161B22)
+    val CodeSurfaceMuted = Color(0xFF1E293B)
+    val DarkCardSurface = Color(0xFF0F1115)
+    val DarkPanelSurface = Color(0xFF101010)
+    val DarkChipBg = Color(0xFF27272A)
+    val DarkChipBorder = Color(0xFF3F3F46)
+
+    // Text / Foreground
+    val TextSlateLight = Color(0xFFE2E8F0)
+    val TextSlate = Color(0xFFCBD5E1)
+    val TextCode = Color(0xFFD4D4D4)
+    val TextGithubLight = Color(0xFFC9D1D9)
+    val TextMuted = Color(0xFF94A3B8)
+    val TextSubtle = Color(0xFF8B949E)
+    val TextGutter = Color(0xFF78909C)
+    val TextDim = Color(0xFF6E7681)
+    val TextSlateDark = Color(0xFF64748B)
+
+    // Status & Language Accents
+    val StatusError = Color(0xFFEF5350)
+    val StatusSuccess = Color(0xFF4CAF50)
+    val StatusWarning = Color(0xFFFFB300)
+    val StatusInfo = Color(0xFF38BDF8)
+    val AccentKotlinPurple = Color(0xFF7F52FF)
+    val AccentDartBlue = Color(0xFF0288D1)
+}
+
+

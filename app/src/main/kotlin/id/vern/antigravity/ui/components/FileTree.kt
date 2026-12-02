@@ -1,5 +1,7 @@
 package id.vern.antigravity.ui.components
 
+import id.vern.antigravity.ui.theme.SemanticColors
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -405,14 +407,14 @@ private fun getFileIcon(ext: String): ImageVector {
 
 private fun getFileColor(ext: String): Color {
     return when (ext) {
-        "kt" -> Color(0xFF7F52FF)
+        "kt" -> SemanticColors.AccentKotlinPurple
         "java" -> Color(0xFFE76F00)
         "py" -> Color(0xFF3572A5)
         "js", "ts" -> Color(0xFFF7DF1E)
         "sh", "bash" -> AntigravityGreen
         "json", "xml", "yaml", "yml" -> AntigravityAmber
         "md" -> AntigravityBlue
-        else -> Color(0xFF94A3B8)
+        else -> SemanticColors.TextMuted
     }
 }
 

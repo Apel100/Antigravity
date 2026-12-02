@@ -1,5 +1,7 @@
 package id.vern.antigravity.ui.screens
 
+import id.vern.antigravity.ui.theme.SemanticColors
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -1629,9 +1631,9 @@ fun CircularQuotaRow(
             ) {
                 val sweepAngle = (percentage / 100f) * 360f
                 val strokeColor = when {
-                    disabled -> Color(0xFF3F3F46)
-                    percentage == 0 -> Color(0xFFEF5350)
-                    percentage < 50 -> Color(0xFFFFB300)
+                    disabled -> SemanticColors.DarkChipBorder
+                    percentage == 0 -> SemanticColors.StatusError
+                    percentage < 50 -> SemanticColors.StatusWarning
                     else -> AntigravityGreen
                 }
                 Canvas(
@@ -1640,7 +1642,7 @@ fun CircularQuotaRow(
                         .padding(2.dp)
                 ) {
                     drawArc(
-                        color = Color(0xFF27272A),
+                        color = SemanticColors.DarkChipBg,
                         startAngle = -90f,
                         sweepAngle = 360f,
                         useCenter = false,
@@ -3247,7 +3249,7 @@ fun AppearanceSettingsPage(
                                         modifier = Modifier
                                             .size(12.dp)
                                             .clip(CircleShape)
-                                            .background(parseColorOrNull(displayBg) ?: Color(0xFF101010))
+                                            .background(parseColorOrNull(displayBg) ?: SemanticColors.DarkPanelSurface)
                                             .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), CircleShape)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
@@ -3395,7 +3397,7 @@ fun ColorPaletteDialog(
     }
 
     val currentPreviewColor = remember(hexInput, selectedColorHex) {
-        parseColorOrNull(hexInput) ?: parseColorOrNull(selectedColorHex) ?: Color(0xFF101010)
+        parseColorOrNull(hexInput) ?: parseColorOrNull(selectedColorHex) ?: SemanticColors.DarkPanelSurface
     }
 
     AlertDialog(
@@ -4308,7 +4310,7 @@ fun CircularQuotaIndicator(
         Canvas(modifier = Modifier.fillMaxSize().padding(4.dp)) {
 
             drawArc(
-                color = Color(0xFF27272A),
+                color = SemanticColors.DarkChipBg,
                 startAngle = -90f,
                 sweepAngle = 360f,
                 useCenter = false,

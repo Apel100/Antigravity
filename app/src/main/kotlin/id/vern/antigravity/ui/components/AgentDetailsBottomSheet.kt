@@ -1,5 +1,7 @@
 package id.vern.antigravity.ui.components
 
+import id.vern.antigravity.ui.theme.SemanticColors
+
 import android.content.Context
 import android.os.Environment
 import id.vern.antigravity.util.FileResolver
@@ -115,7 +117,6 @@ import id.vern.antigravity.data.ArtifactFileItem
 import id.vern.antigravity.ui.theme.AntigravityBlue
 import id.vern.antigravity.ui.theme.AntigravityGreen
 import id.vern.antigravity.ui.theme.AntigravityRed
-import id.vern.antigravity.executor.EngineExecutor
 import id.vern.antigravity.service.TerminalSessionManager
 import id.vern.antigravity.service.TerminalLine
 import id.vern.antigravity.util.ExternalFileOpener
@@ -228,7 +229,7 @@ fun AgentDetailsPanelContent(
 
     LaunchedEffect(selectedTab) {
         if (selectedTab == 2) {
-            if (viewModel.isExecuting.value || EngineExecutor.isAgyRunning()) {
+            if (viewModel.isExecuting.value || viewModel.isAnyConversationExecuting()) {
                 TerminalSessionManager.ensureAgyLiveSession(autoSwitch = true)
             } else {
                 TerminalSessionManager.ensureBionicSession(autoSwitch = true)
@@ -722,7 +723,7 @@ fun AgentDetailsPanelContent(
                                         Icon(
                                             imageVector = Icons.Default.Image,
                                             contentDescription = null,
-                                            tint = Color(0xFF64748B),
+                                            tint = SemanticColors.TextSlateDark,
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(10.dp))
@@ -930,7 +931,7 @@ fun AgentDetailsPanelContent(
                                         Icon(
                                             imageVector = Icons.Default.Description,
                                             contentDescription = null,
-                                            tint = Color(0xFF64748B),
+                                            tint = SemanticColors.TextSlateDark,
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(10.dp))
@@ -1220,7 +1221,7 @@ fun AgentDetailsPanelContent(
                                                                     line.startsWith("+") && !line.startsWith("+++") -> AntigravityGreen
                                                                     line.startsWith("-") && !line.startsWith("---") -> AntigravityRed
                                                                     line.startsWith("@@") -> AntigravityBlue
-                                                                    else -> Color(0xFF8B949E)
+                                                                    else -> SemanticColors.TextSubtle
                                                                 }
                                                                 Text(
                                                                     text = line,
@@ -1331,7 +1332,7 @@ fun AgentDetailsPanelContent(
                                                         sName,
                                                         fontSize = 13.sp,
                                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                                        color = if (isAgy) Color(0xFF38BDF8) else Color.Unspecified
+                                                        color = if (isAgy) SemanticColors.StatusInfo else Color.Unspecified
                                                     )
                                                 },
                                                 leadingIcon = {
@@ -1563,7 +1564,7 @@ fun AgentDetailsPanelContent(
                                 .fillMaxWidth()
                                 .padding(vertical = 6.dp)
                         ) {
-                            Icon(Icons.Default.Image, contentDescription = null, tint = Color(0xFF64748B), modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.Image, contentDescription = null, tint = SemanticColors.TextSlateDark, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
@@ -1671,8 +1672,8 @@ fun FileBadgeIcon(
     if (isKotlin) {
         Surface(
             shape = RoundedCornerShape(3.dp),
-            color = Color(0xFF7F52FF).copy(alpha = 0.18f),
-            border = BorderStroke(1.dp, Color(0xFF7F52FF)),
+            color = SemanticColors.AccentKotlinPurple.copy(alpha = 0.18f),
+            border = BorderStroke(1.dp, SemanticColors.AccentKotlinPurple),
             modifier = modifier
         ) {
             Box(contentAlignment = Alignment.Center) {
