@@ -127,7 +127,11 @@ fun List<CliModel>.toDisplayAiModels(): List<DisplayAiModel> {
             },
             cliId = bare?.cliId,
             effortCliIds = effortCliIds,
-            efforts = AgyModelsService.EFFORT_LEVELS.filter { it in effortCliIds }
+            efforts = AgyModelsService.EFFORT_LEVELS.filter { it in effortCliIds }.ifEmpty {
+                if (first.displayName.contains("Orchestrator", ignoreCase = true) ||
+                    first.cliId.contains("orchestrator", ignoreCase = true)
+                ) ThinkingEfforts else emptyList()
+            }
         )
     }
 }
