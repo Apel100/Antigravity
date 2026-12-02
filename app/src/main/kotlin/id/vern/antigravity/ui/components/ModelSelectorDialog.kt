@@ -419,7 +419,7 @@ fun ModelSelectorDialog(
                                     }
                                 }
 
-                                if (model.effortCliIds.size >= 2 && isSelected) {
+                                if ((model.effortCliIds.size >= 2 || model.efforts.size >= 2) && isSelected) {
                                     Spacer(modifier = Modifier.height(8.dp))
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
                                     Spacer(modifier = Modifier.height(8.dp))
@@ -430,7 +430,7 @@ fun ModelSelectorDialog(
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Text(
-                                            text = "Reasoning:",
+                                            text = stringResource(R.string.model_selector_reasoning),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

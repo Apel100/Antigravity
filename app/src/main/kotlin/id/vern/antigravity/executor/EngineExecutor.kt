@@ -531,11 +531,11 @@ object EngineExecutor {
 
         val candidates = linkedSetOf<String>()
         if (availableIds.isNotEmpty()) {
-            // 1. Exact match in availableModels
+            // 1. Base + requested effort (prioritize user-selected reasoning effort)
+            availableIds.firstOrNull { it.equals("$baseWithoutEffort-$effortLower", ignoreCase = true) }?.let { candidates.add(it) }
+            // 2. Exact match in availableModels
             availableIds.firstOrNull { it.equals(raw, ignoreCase = true) }?.let { candidates.add(it) }
             availableIds.firstOrNull { it.equals(strippedTiered, ignoreCase = true) }?.let { candidates.add(it) }
-            // 2. Base + requested effort
-            availableIds.firstOrNull { it.equals("$baseWithoutEffort-$effortLower", ignoreCase = true) }?.let { candidates.add(it) }
             // 3. Base + common efforts
             for (eff in listOf("high", "medium", "low", "xhigh")) {
                 availableIds.firstOrNull { it.equals("$baseWithoutEffort-$eff", ignoreCase = true) }?.let { candidates.add(it) }

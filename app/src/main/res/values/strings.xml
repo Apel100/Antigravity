@@ -681,5 +681,6 @@
     <string name="agent_review_empty">No modified files in workspace to review.</string>
     <string name="topbar_core_update_short">Update</string>
     <string name="settings_tokens_count">%,d tokens</string>
+    <string name="model_selector_reasoning">Reasoning:</string>
 </resources>
 

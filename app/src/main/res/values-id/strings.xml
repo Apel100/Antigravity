@@ -681,5 +681,6 @@
     <string name="agent_review_empty">Belum ada berkas yang diubah di workspace untuk ditinjau.</string>
     <string name="topbar_core_update_short">Update</string>
     <string name="settings_tokens_count">%,d token</string>
+    <string name="model_selector_reasoning">Reasoning:</string>
 </resources>
 
