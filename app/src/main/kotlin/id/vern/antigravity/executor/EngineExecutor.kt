@@ -404,7 +404,7 @@ object EngineExecutor {
         -1
     }
 
-    private const val DEFAULT_PROCESS_KEY = "_default_"
+    private const val DEFAULT_PROCESS_KEY = "defaultProcessKey"
     private val activeAgyProcesses = java.util.concurrent.ConcurrentHashMap<String, Process>()
 
     fun isAgyRunning(conversationId: String? = null): Boolean {
