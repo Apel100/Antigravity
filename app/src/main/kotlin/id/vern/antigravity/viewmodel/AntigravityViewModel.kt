@@ -797,7 +797,12 @@ class AntigravityViewModel : ViewModel() {
             onWorkspaceChange = { setWorkspacePath(context, it) },
             onMessagesLoaded = { mutableChatMessages.value = it }
         )
-    fun startNewConversation(context: Context? = null, projectPath: String? = workspacePath.value) =
+    fun startNewConversation(context: Context? = null, projectPath: String? = workspacePath.value) {
+        activeConversationId.value?.let { prevId ->
+            if (mutableChatMessages.value.isNotEmpty()) {
+                conversationLiveMessages[prevId] = mutableChatMessages.value
+            }
+        }
         conversationManagerDelegate.startNewConversation(
             context = context,
             projectPath = projectPath,
@@ -807,18 +812,34 @@ class AntigravityViewModel : ViewModel() {
             onClearState = {
                 mutableChatMessages.value = emptyList()
                 mutableAttachedFiles.value = emptyList()
+                mutableIsExecuting.value = false
+                mutableActiveWorkingStatus.value = null
             }
         )
-    fun loadConversation(context: Context, summary: ConversationSummary) =
+    }
+    fun loadConversation(context: Context, summary: ConversationSummary) {
+        activeConversationId.value?.let { prevId ->
+            if (mutableChatMessages.value.isNotEmpty()) {
+                conversationLiveMessages[prevId] = mutableChatMessages.value
+            }
+        }
         conversationManagerDelegate.loadConversation(
             context = context,
             summary = summary,
             currentMessages = mutableChatMessages.value,
             scope = viewModelScope,
             onWorkspaceChange = { setWorkspacePath(context, it) },
-            onMessagesLoaded = { mutableChatMessages.value = it },
+            onMessagesLoaded = { diskMessages ->
+                val live = conversationLiveMessages[summary.id]
+                val resolved = if (live != null && executingConversations[summary.id] == true) live else diskMessages
+                conversationLiveMessages[summary.id] = resolved
+                mutableChatMessages.value = resolved
+                mutableIsExecuting.value = executingConversations[summary.id] == true
+                mutableActiveWorkingStatus.value = if (mutableIsExecuting.value) "Working" else null
+            },
             onLog = ::addLog
         )
+    }
     fun loadConversation(summary: ConversationSummary) =
         conversationManagerDelegate.loadConversation(
             summary = summary,
@@ -1622,27 +1643,57 @@ class AntigravityViewModel : ViewModel() {
     }
 
     private val executionWakeLock = WakeLockHolder()
-    private var currentAiExecutionJob: Job? = null
+    private val activeExecutionJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    private val executingConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val conversationLiveMessages = java.util.concurrent.ConcurrentHashMap<String, List<ChatMessage>>()
+
+    private fun updateConvMessages(convId: String, transform: (List<ChatMessage>) -> List<ChatMessage>) {
+        val updated = conversationLiveMessages.compute(convId) { _, existing ->
+            transform(existing ?: if (activeConversationId.value == convId) mutableChatMessages.value else emptyList())
+        } ?: return
+        if (activeConversationId.value == convId) {
+            mutableChatMessages.value = updated
+        }
+    }
 
     fun stopAiExecution() {
-        executionWakeLock.release()
-        addLog("Chat", "AI generation stopped by user")
-        currentAiExecutionJob?.cancel()
-        currentAiExecutionJob = null
-        EngineExecutor.stopAgyProcess()
-        mutableIsExecuting.value = false
-        mutableRunningTasks.value = emptyList()
-        mutableChatMessages.update { list ->
-            list.map { msg ->
-                if (msg.status == MessageStatus.SENDING) {
-                    msg.copy(
-                        status = MessageStatus.SENT,
-                        content = if (msg.content.isBlank()) "[Generation stopped by user]" else "${msg.content}\n\n*[Stopped by user]*",
-                        thinking = null
-                    )
-                } else msg
+        val targetConvId = activeConversationId.value
+        addLog("Chat", "AI generation stopped by user (conv=${targetConvId ?: "all"})")
+        if (targetConvId != null) {
+            activeExecutionJobs.remove(targetConvId)?.cancel()
+            executingConversations.remove(targetConvId)
+            EngineExecutor.stopAgyProcess(targetConvId)
+            updateConvMessages(targetConvId) { list ->
+                list.map { msg ->
+                    if (msg.status == MessageStatus.SENDING) {
+                        msg.copy(
+                            status = MessageStatus.SENT,
+                            content = if (msg.content.isBlank()) "[Generation stopped by user]" else "${msg.content}\n\n*[Stopped by user]*",
+                            thinking = null
+                        )
+                    } else msg
+                }
+            }
+        } else {
+            activeExecutionJobs.values.forEach { it.cancel() }
+            activeExecutionJobs.clear()
+            executingConversations.clear()
+            EngineExecutor.stopAgyProcess(null)
+            executionWakeLock.release(force = true)
+            mutableChatMessages.update { list ->
+                list.map { msg ->
+                    if (msg.status == MessageStatus.SENDING) {
+                        msg.copy(
+                            status = MessageStatus.SENT,
+                            content = if (msg.content.isBlank()) "[Generation stopped by user]" else "${msg.content}\n\n*[Stopped by user]*",
+                            thinking = null
+                        )
+                    } else msg
+                }
             }
         }
+        mutableIsExecuting.value = executingConversations[activeConversationId.value] == true
+        mutableRunningTasks.value = emptyList()
     }
 
     fun undoPrompt(context: Context, userMessage: ChatMessage) {
@@ -1688,14 +1739,20 @@ class AntigravityViewModel : ViewModel() {
         attachments: List<AttachedFile> = emptyList(),
         autoTitleSeed: String? = null
     ) {
-        currentAiExecutionJob?.cancel()
+        activeExecutionJobs.remove(convId)?.cancel()
+        if (activeConversationId.value == convId) {
+            conversationLiveMessages[convId] = mutableChatMessages.value
+        }
         val notification = ForegroundNotification.beginExecution(
             context.getString(R.string.notification_agent_working)
         )
-        currentAiExecutionJob = viewModelScope.launch(Dispatchers.IO) {
+        val job = viewModelScope.launch(Dispatchers.IO) {
             executionWakeLock.acquire(context, 30 * 60 * 1000L)
-            mutableIsExecuting.value = true
-            mutableActiveWorkingStatus.value = "Working"
+            executingConversations[convId] = true
+            if (activeConversationId.value == convId) {
+                mutableIsExecuting.value = true
+                mutableActiveWorkingStatus.value = "Working"
+            }
             val turnStartTime = System.currentTimeMillis()
 
             val assistantMsgId = UUID.randomUUID().toString()
@@ -1706,7 +1763,7 @@ class AntigravityViewModel : ViewModel() {
                 status = MessageStatus.SENDING,
                 thinking = null
             )
-            mutableChatMessages.update { it + initialAssistantMsg }
+            updateConvMessages(convId) { it + initialAssistantMsg }
 
             val currentWorkspace = workspacePath.value
             val wsDir = if (!currentWorkspace.isNullOrBlank()) File(currentWorkspace) else null
@@ -1719,7 +1776,7 @@ class AntigravityViewModel : ViewModel() {
                     ForegroundNotification.updateExecution(
                         notification, context.getString(R.string.notification_agent_command, cmd)
                     )
-                    mutableChatMessages.update { list ->
+                    updateConvMessages(convId) { list ->
                         list.map { msg ->
                             if (msg.id == assistantMsgId) {
                                 msg.copy(commandRun = cmd, thinking = "Executing command in Linux shell...")
@@ -1730,7 +1787,7 @@ class AntigravityViewModel : ViewModel() {
                     val outputSb = StringBuilder()
                     val exitCode = EngineExecutor.executeCommand(context, cmd, workingDir = validWsDir) { line, exitCode ->
                         outputSb.append(line).append("\n")
-                        mutableChatMessages.update { list ->
+                        updateConvMessages(convId) { list ->
                             list.map { msg ->
                                 if (msg.id == assistantMsgId) {
                                     msg.copy(commandOutput = outputSb.toString())
@@ -1739,7 +1796,7 @@ class AntigravityViewModel : ViewModel() {
                         }
                     }
 
-                    mutableChatMessages.update { list ->
+                    updateConvMessages(convId) { list ->
                         list.map { msg ->
                             if (msg.id == assistantMsgId) {
                                 msg.copy(
@@ -2161,7 +2218,7 @@ class AntigravityViewModel : ViewModel() {
                                                     val liveThinking = liveParsed?.thinking
                                                     val liveThoughts = liveParsed?.steps?.filter { it.kind == AgentStepKind.THOUGHT }.orEmpty()
 
-                                                    mutableChatMessages.update { list ->
+                                                    updateConvMessages(convId) { list ->
                                                         list.map { msg ->
                                                             if (msg.id == assistantMsgId) {
                                                                 val curSteps = msg.steps
@@ -2216,7 +2273,7 @@ class AntigravityViewModel : ViewModel() {
                                                     if (thoughtText.isNotBlank() && isDone) {
                                                         TerminalSessionManager.appendAgyLine("* Thinking (${duration}s): ${thoughtText.replace('\n', ' ').take(200)}")
                                                     }
-                                                    mutableChatMessages.update { list ->
+                                                    updateConvMessages(convId) { list ->
                                                         list.map { msg ->
                                                             if (msg.id == assistantMsgId) {
                                                                 val curSteps = msg.steps
@@ -2259,7 +2316,7 @@ class AntigravityViewModel : ViewModel() {
                                                     if (now - lastStreamUpdateMs > 200L) {
                                                         lastStreamUpdateMs = now
                                                         val currentOutput = outputSb.toString()
-                                                        mutableChatMessages.update { list ->
+                                                        updateConvMessages(convId) { list ->
                                                             list.map { msg ->
                                                                 if (msg.id == assistantMsgId) {
                                                                     val finalizedSteps = msg.steps.map { step ->
@@ -2287,7 +2344,7 @@ class AntigravityViewModel : ViewModel() {
                                             val liveParsed = parseTranscriptTurn(context, activeCliConvId)
                                             val liveThinking = liveParsed.thinking
                                             val liveTranscriptSteps = liveParsed.steps
-                                            mutableChatMessages.update { list ->
+                                            updateConvMessages(convId) { list ->
                                                 list.map { msg ->
                                                     if (msg.id == assistantMsgId) {
                                                         msg.copy(
@@ -2308,7 +2365,7 @@ class AntigravityViewModel : ViewModel() {
                                 if (now - lastStreamUpdateMs > 250L) {
                                     lastStreamUpdateMs = now
                                     val currentOutput = outputSb.toString()
-                                    mutableChatMessages.update { list ->
+                                    updateConvMessages(convId) { list ->
                                         list.map { msg ->
                                             if (msg.id == assistantMsgId) {
                                                 msg.copy(content = currentOutput)
@@ -2325,7 +2382,7 @@ class AntigravityViewModel : ViewModel() {
                                 if (now - lastStreamUpdateMs > 250L) {
                                     lastStreamUpdateMs = now
                                     val currentOutput = outputSb.toString()
-                                    mutableChatMessages.update { list ->
+                                    updateConvMessages(convId) { list ->
                                         list.map { msg ->
                                             if (msg.id == assistantMsgId) {
                                                 msg.copy(content = currentOutput)
@@ -2346,19 +2403,20 @@ class AntigravityViewModel : ViewModel() {
                                 thinkingEffort = thinkingBudget.value,
                                 sessionToResume = sessionToResume,
                                 workingDir = validWsDir,
+                                conversationId = convId,
                                 onOutputLine = onAgyLine
                             ).let { acpCode ->
                                 if (acpCode == EngineExecutor.ACP_UNAVAILABLE) {
-                                    EngineExecutor.executeAgy(context, args, workingDir = validWsDir, onOutputLine = onAgyLine)
+                                    EngineExecutor.executeAgy(context, args, workingDir = validWsDir, conversationId = convId, onOutputLine = onAgyLine)
                                 } else acpCode
                             }
                         } else {
-                            EngineExecutor.executeAgy(context, args, workingDir = validWsDir, onOutputLine = onAgyLine)
+                            EngineExecutor.executeAgy(context, args, workingDir = validWsDir, conversationId = convId, onOutputLine = onAgyLine)
                         }
 
                         if (outputSb.isNotEmpty()) {
                             val finalCurrentOutput = outputSb.toString()
-                            mutableChatMessages.update { list ->
+                            updateConvMessages(convId) { list ->
                                 list.map { msg ->
                                     if (msg.id == assistantMsgId && msg.content != finalCurrentOutput) {
                                         msg.copy(content = finalCurrentOutput)
@@ -2471,7 +2529,7 @@ class AntigravityViewModel : ViewModel() {
                     addLog("Agent", "Turn completed ($durText). Output: ${finalContent.take(150)}")
                     TerminalSessionManager.appendAgyLine("[AGY] Turn $currentTurn completed ($durText)")
 
-                    mutableChatMessages.update { list ->
+                    updateConvMessages(convId) { list ->
                         list.map { msg ->
                             if (msg.id == assistantMsgId) {
                                 val summaryParts = mutableListOf<String>()
@@ -2517,12 +2575,12 @@ class AntigravityViewModel : ViewModel() {
                 }
             } catch (e: Throwable) {
                 if (e is kotlinx.coroutines.CancellationException) {
-                    mutableChatMessages.update { list ->
+                    updateConvMessages(convId) { list ->
                         list.filter { it.id != assistantMsgId || it.content.isNotBlank() }
                     }
                 } else {
                     val errorMsg = "Execution error: ${e.message}"
-                    mutableChatMessages.update { list ->
+                    updateConvMessages(convId) { list ->
                         list.map { msg ->
                             if (msg.id == assistantMsgId) {
                                 msg.copy(
@@ -2548,23 +2606,30 @@ class AntigravityViewModel : ViewModel() {
             } finally {
                 ForegroundNotification.endExecution(notification)
                 executionWakeLock.release()
-                mutableIsExecuting.value = false
-                mutableActiveWorkingStatus.value = null
-                currentAiExecutionJob = null
-                mutableRunningTasks.value = emptyList()
-                mutableRunningSubagents.update { list -> list.map { it.copy(isRunning = false) } }
-                val currentList = mutableChatMessages.value
-                conversationManagerDelegate.updateConversationHistoryDirect { list ->
-                    list.map { if (it.id == convId) it.copy(messageCount = currentList.size, timestamp = System.currentTimeMillis()) else it }
+                executingConversations.remove(convId)
+                activeExecutionJobs.remove(convId)
+                if (activeConversationId.value == convId) {
+                    mutableIsExecuting.value = false
+                    mutableActiveWorkingStatus.value = null
+                    mutableRunningTasks.value = emptyList()
+                    mutableRunningSubagents.update { list -> list.map { it.copy(isRunning = false) } }
+                } else {
+                    mutableIsExecuting.value = executingConversations[activeConversationId.value] == true
                 }
-                saveConversationHistory(context)
-                saveMessagesForConversation(context, convId, currentList)
+                val currentList = conversationLiveMessages[convId] ?: if (activeConversationId.value == convId) mutableChatMessages.value else emptyList()
+                if (currentList.isNotEmpty()) {
+                    conversationManagerDelegate.updateConversationHistoryDirect { list ->
+                        list.map { if (it.id == convId) it.copy(messageCount = currentList.size, timestamp = System.currentTimeMillis()) else it }
+                    }
+                    saveConversationHistory(context)
+                    saveMessagesForConversation(context, convId, currentList)
+                }
                 processNextQueuedMessage(context)
                 refreshUserQuota(context)
             }
-        }.also { job ->
-            job.invokeOnCompletion { ForegroundNotification.endExecution(notification) }
         }
+        activeExecutionJobs[convId] = job
+        job.invokeOnCompletion { ForegroundNotification.endExecution(notification) }
     }
 
     private fun launchContextualAutoTitle(

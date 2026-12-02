@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.PowerManager
 import android.util.Log
 
+import java.util.concurrent.atomic.AtomicInteger
+
 class WakeLockHolder {
 
     companion object {
@@ -12,8 +14,11 @@ class WakeLockHolder {
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private val refCount = AtomicInteger(0)
 
+    @Synchronized
     fun acquire(context: Context, timeoutMs: Long = 10 * 60 * 1000L) {
+        val count = refCount.incrementAndGet()
         try {
             val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
             if (pm != null) {
@@ -26,14 +31,25 @@ class WakeLockHolder {
                     if (it.isHeld) it.release()
                     it.acquire(timeoutMs)
                 }
-                Log.i(TAG, "Partial WakeLock acquired (timeout=${timeoutMs}ms)")
+                Log.i(TAG, "Partial WakeLock acquired (timeout=${timeoutMs}ms, active=$count)")
             }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to acquire WakeLock: ${e.message}")
         }
     }
 
-    fun release() {
+    @Synchronized
+    fun release(force: Boolean = false) {
+        val remaining = if (force) {
+            refCount.set(0)
+            0
+        } else {
+            refCount.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+        }
+        if (remaining > 0) {
+            Log.i(TAG, "Partial WakeLock retained (active=$remaining)")
+            return
+        }
         try {
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()

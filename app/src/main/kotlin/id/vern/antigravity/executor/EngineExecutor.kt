@@ -214,6 +214,7 @@ object EngineExecutor {
         context: Context,
         args: List<String>,
         workingDir: File? = null,
+        conversationId: String = DEFAULT_PROCESS_KEY,
         onOutputLine: (String, Boolean) -> Unit
     ): Int = withContext(Dispatchers.IO) {
         val filesDir = context.filesDir
@@ -339,7 +340,7 @@ object EngineExecutor {
                 env["APPLICATION_ID"] = context.packageName
                 env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
 
-                streamProcess(pb, onOutputLine)
+                streamProcess(pb, conversationId, onOutputLine)
             } catch (e: Exception) {
                 onOutputLine("Direct engine execution failed: ${e.message}", true)
                 -1
@@ -392,7 +393,7 @@ object EngineExecutor {
                 env["AGY_APPLICATION_ID"] = context.packageName
                 env["APPLICATION_ID"] = context.packageName
                 env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
-                streamProcess(pb, onOutputLine)
+                streamProcess(pb, conversationId, onOutputLine)
             } catch (e: Exception) {
                 onOutputLine("Engine wrapper execution failed: ${e.message}", true)
                 -1
@@ -403,20 +404,38 @@ object EngineExecutor {
         -1
     }
 
-    @Volatile
-    private var activeAgyProcess: Process? = null
+    private const val DEFAULT_PROCESS_KEY = "_default_"
+    private val activeAgyProcesses = java.util.concurrent.ConcurrentHashMap<String, Process>()
 
-    fun isAgyRunning(): Boolean = activeAgyProcess != null
-
-    fun stopAgyProcess() {
-        try {
-            activeAgyProcess?.destroyForcibly()
-        } catch (e: Exception) {}
-        activeAgyProcess = null
+    fun isAgyRunning(conversationId: String? = null): Boolean {
+        return if (conversationId != null) {
+            activeAgyProcesses.containsKey(conversationId)
+        } else {
+            activeAgyProcesses.isNotEmpty()
+        }
     }
 
-    fun writeToAgyStdin(input: String): Boolean {
-        val p = activeAgyProcess ?: return false
+    fun stopAgyProcess(conversationId: String? = null) {
+        if (conversationId != null) {
+            try {
+                activeAgyProcesses.remove(conversationId)?.destroyForcibly()
+            } catch (_: Exception) {}
+        } else {
+            val snapshot = activeAgyProcesses.keys.toList()
+            for (key in snapshot) {
+                try {
+                    activeAgyProcesses.remove(key)?.destroyForcibly()
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    fun writeToAgyStdin(input: String, conversationId: String? = null): Boolean {
+        val p = if (conversationId != null) {
+            activeAgyProcesses[conversationId]
+        } else {
+            activeAgyProcesses[DEFAULT_PROCESS_KEY] ?: activeAgyProcesses.values.firstOrNull()
+        } ?: return false
         return try {
             p.outputStream.write((input.trim() + "\n").toByteArray(Charsets.UTF_8))
             p.outputStream.flush()
@@ -428,6 +447,7 @@ object EngineExecutor {
 
     private fun streamProcess(
         pb: ProcessBuilder,
+        conversationId: String = DEFAULT_PROCESS_KEY,
         onOutputLine: (String, Boolean) -> Unit
     ): Int {
         val process = try {
@@ -436,7 +456,7 @@ object EngineExecutor {
             onOutputLine("Failed to launch process: ${e.message}", true)
             return -1
         }
-        activeAgyProcess = process
+        activeAgyProcesses[conversationId] = process
 
         try {
             val stdoutThread = Thread {
@@ -476,7 +496,7 @@ object EngineExecutor {
             try { stderrThread.join(1000) } catch (e: Exception) {}
             return exitCode
         } finally {
-            activeAgyProcess = null
+            activeAgyProcesses.remove(conversationId, process)
         }
     }
 
@@ -548,6 +568,7 @@ object EngineExecutor {
         thinkingEffort: String? = null,
         sessionToResume: String? = null,
         workingDir: File? = null,
+        conversationId: String = DEFAULT_PROCESS_KEY,
         onOutputLine: (String, Boolean) -> Unit
     ): Int = withContext(Dispatchers.IO) {
         healEnvironment(context)
@@ -688,7 +709,7 @@ object EngineExecutor {
         } catch (_: Exception) {
             return@withContext ACP_UNAVAILABLE
         }
-        activeAgyProcess = process
+        activeAgyProcesses[conversationId] = process
 
         val stderrThread = Thread {
             try {
@@ -960,7 +981,7 @@ object EngineExecutor {
             try { process.outputStream.close() } catch (_: Exception) {}
             try { process.destroy() } catch (_: Exception) {}
             try { stderrThread.join(500) } catch (_: Exception) {}
-            activeAgyProcess = null
+            activeAgyProcesses.remove(conversationId, process)
         }
     }
 
