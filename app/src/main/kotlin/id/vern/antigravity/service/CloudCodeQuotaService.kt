@@ -700,6 +700,12 @@ object CloudCodeQuotaService {
                 val rem = ownerGroup?.buckets?.firstOrNull()?.remainingFraction
                 val resetT = ownerGroup?.buckets?.firstOrNull()?.resetTime
 
+                val resolvedAvailability = if (finalGroupsList.isNotEmpty() && ownerGroup == null) {
+                    ModelAvailability.UNAVAILABLE
+                } else {
+                    ModelAvailability.AVAILABLE
+                }
+
                 availableModels.add(
                     AvailableModelInfo(
                         modelId = cli.cliId,
@@ -707,7 +713,7 @@ object CloudCodeQuotaService {
                         provider = prov,
                         remainingFraction = rem,
                         resetTime = resetT,
-                        availability = ModelAvailability.AVAILABLE,
+                        availability = resolvedAvailability,
                         groupName = ownerGroup?.displayName
                     )
                 )

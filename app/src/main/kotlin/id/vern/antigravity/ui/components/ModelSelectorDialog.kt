@@ -293,7 +293,12 @@ fun ModelSelectorDialog(
                             getModelQuotaPercentage(model.id, userQuotaSummary)
                         }
 
-                        val modelAvailability = quotaModel?.availability ?: ModelAvailability.UNKNOWN
+                        val modelAvailability = quotaModel?.availability
+                            ?: if (userQuotaSummary != null && userQuotaSummary.availableModels.isNotEmpty()) {
+                                ModelAvailability.UNAVAILABLE
+                            } else {
+                                ModelAvailability.UNKNOWN
+                            }
                         val isAvailableForAccount = modelAvailability != ModelAvailability.UNAVAILABLE
 
                         Card(
@@ -423,7 +428,7 @@ fun ModelSelectorDialog(
                                     }
                                 }
 
-                                if ((model.effortCliIds.size >= 2 || model.efforts.size >= 2) && isSelected) {
+                                if ((model.effortCliIds.size >= 2 || model.efforts.size >= 2) && isSelected && isAvailableForAccount) {
                                     Spacer(modifier = Modifier.height(8.dp))
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
                                     Spacer(modifier = Modifier.height(8.dp))
