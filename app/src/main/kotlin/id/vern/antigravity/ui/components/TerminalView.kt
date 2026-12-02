@@ -131,7 +131,7 @@ fun TerminalView(
         if (trimmed.isEmpty() || isRunning) return
         commandInput = ""
         safeRequestFocus()
-        TerminalSessionManager.runCommand(context, trimmed, scope = coroutineScope) {
+        TerminalSessionManager.runCommand(context, trimmed) {
             safeRequestFocus()
         }
     }
