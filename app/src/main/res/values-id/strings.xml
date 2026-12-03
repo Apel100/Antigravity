@@ -228,7 +228,7 @@
     <string name="chat_input_placeholder">Tanya apa saja, ketik @ untuk mention, / untuk action</string>
     <string name="chat_queued_messages_title">Pesan Tertunda</string>
     <string name="chat_queued_messages_subtitle">Dikirim setelah agen selesai bekerja</string>
-    <string name="chat_queued_messages_subtitle_immediate">Dikirim tepat setelah langkah saat ini selesai</string>
+    <string name="chat_queued_messages_subtitle_immediate">Dikirim ke giliran aktif tanpa menghentikan</string>
     <string name="chat_queued_btn_process_now">Proses sekarang</string>
     <string name="chat_queued_btn_edit">Edit pesan</string>
     <string name="chat_queued_btn_delete">Hapus pesan</string>

@@ -1061,7 +1061,7 @@ fun GeneralSettingsPage(
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = if (queuedMode.equals("Send Immediately", ignoreCase = true)) {
-                                    "Delivers follow-up messages right after the current step finishes without stopping active generation."
+                                    "Sends follow-up messages straight into the active turn so the agent reads and analyzes both without stopping."
                                 } else {
                                     "Holds follow-up messages in the queue until the current turn finishes completely."
                                 },

@@ -411,6 +411,68 @@ object EngineExecutor {
 
     private const val DEFAULT_PROCESS_KEY = "defaultProcessKey"
     private val activeAgyProcesses = java.util.concurrent.ConcurrentHashMap<String, Process>()
+    private val activeAcpSessions = java.util.concurrent.ConcurrentHashMap<String, AcpTurnSession>()
+
+    private enum class AcpTurnPhase {
+        INITIALIZING,
+        PROMPTING,
+        CLOSING
+    }
+
+    private class AcpTurnSession(
+        val process: Process,
+        val writer: BufferedWriter
+    ) {
+        val stateLock = Any()
+        var phase: AcpTurnPhase = AcpTurnPhase.INITIALIZING
+        val nextRpcId = java.util.concurrent.atomic.AtomicInteger(1)
+        var latestPromptId: Int = -1
+        var sessionId: String = ""
+        val pendingPromptsBeforeReady = mutableListOf<String>()
+
+        fun sendRpcLocked(id: Int, method: String, params: JSONObject) {
+            val req = JSONObject().apply {
+                put("jsonrpc", "2.0")
+                put("id", id)
+                put("method", method)
+                put("params", params)
+            }
+            writer.write(req.toString())
+            writer.newLine()
+            writer.flush()
+        }
+
+        fun sendRpcResult(reqId: Any, resultObj: JSONObject) {
+            synchronized(stateLock) {
+                if (phase == AcpTurnPhase.CLOSING) return
+                val resp = JSONObject().apply {
+                    put("jsonrpc", "2.0")
+                    put("id", reqId)
+                    put("result", resultObj)
+                }
+                writer.write(resp.toString())
+                writer.newLine()
+                writer.flush()
+            }
+        }
+
+        fun sendRpcError(reqId: Any, code: Int, message: String) {
+            synchronized(stateLock) {
+                if (phase == AcpTurnPhase.CLOSING) return
+                val resp = JSONObject().apply {
+                    put("jsonrpc", "2.0")
+                    put("id", reqId)
+                    put("error", JSONObject().apply {
+                        put("code", code)
+                        put("message", message)
+                    })
+                }
+                writer.write(resp.toString())
+                writer.newLine()
+                writer.flush()
+            }
+        }
+    }
 
     fun isAgyRunning(conversationId: String? = null): Boolean {
         return if (conversationId != null) {
@@ -420,12 +482,73 @@ object EngineExecutor {
         }
     }
 
+    fun hasAcpSession(conversationId: String): Boolean {
+        val session = activeAcpSessions[conversationId] ?: return false
+        return synchronized(session.stateLock) { session.phase != AcpTurnPhase.CLOSING }
+    }
+
+    /**
+     * Sends a follow-up prompt into an active `agy acp` session without stopping
+     * the running turn, so the agent reads it after its current step and continues
+     * analyzing both requests in the same session.
+     */
+    fun steerAcpTurn(conversationId: String, prompt: String): Boolean {
+        if (prompt.isBlank()) return false
+        val session = activeAcpSessions[conversationId] ?: return false
+        synchronized(session.stateLock) {
+            return when (session.phase) {
+                AcpTurnPhase.INITIALIZING -> {
+                    session.pendingPromptsBeforeReady.add(prompt)
+                    true
+                }
+                AcpTurnPhase.PROMPTING -> {
+                    if (session.sessionId.isBlank()) return false
+                    try {
+                        val promptId = session.nextRpcId.getAndIncrement()
+                        session.latestPromptId = promptId
+                        session.sendRpcLocked(
+                            promptId,
+                            "session/prompt",
+                            JSONObject().apply {
+                                put("sessionId", session.sessionId)
+                                put("prompt", JSONArray().put(JSONObject().apply {
+                                    put("type", "text")
+                                    put("text", prompt)
+                                }))
+                            }
+                        )
+                        true
+                    } catch (_: Exception) {
+                        session.phase = AcpTurnPhase.CLOSING
+                        false
+                    }
+                }
+                AcpTurnPhase.CLOSING -> false
+            }
+        }
+    }
+
     fun stopAgyProcess(conversationId: String? = null) {
         if (conversationId != null) {
+            activeAcpSessions.remove(conversationId)?.let { session ->
+                synchronized(session.stateLock) {
+                    session.phase = AcpTurnPhase.CLOSING
+                    session.pendingPromptsBeforeReady.clear()
+                }
+            }
             try {
                 activeAgyProcesses.remove(conversationId)?.destroyForcibly()
             } catch (_: Exception) {}
         } else {
+            val acpSnapshot = activeAcpSessions.keys.toList()
+            for (key in acpSnapshot) {
+                activeAcpSessions.remove(key)?.let { session ->
+                    synchronized(session.stateLock) {
+                        session.phase = AcpTurnPhase.CLOSING
+                        session.pendingPromptsBeforeReady.clear()
+                    }
+                }
+            }
             val snapshot = activeAgyProcesses.keys.toList()
             for (key in snapshot) {
                 try {
@@ -578,6 +701,8 @@ object EngineExecutor {
         sessionToResume: String? = null,
         workingDir: File? = null,
         conversationId: String = DEFAULT_PROCESS_KEY,
+        initialPendingSteers: (() -> List<String>)? = null,
+        onSteerFallback: ((List<String>) -> Unit)? = null,
         onPermissionRequest: ((PendingPermissionPrompt) -> String?)? = null,
         onQuestionRequest: ((PendingQuestionPrompt) -> Map<Int, String>?)? = null,
         onOutputLine: (String, Boolean) -> Unit
@@ -799,45 +924,29 @@ object EngineExecutor {
             return null
         }
 
-        return@withContext try {
-            val writer = BufferedWriter(OutputStreamWriter(process.outputStream, Charsets.UTF_8))
-            val reader = BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8))
+        val writer = BufferedWriter(OutputStreamWriter(process.outputStream, Charsets.UTF_8))
+        val reader = BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8))
+        val acpSession = AcpTurnSession(process, writer)
+        initialPendingSteers?.invoke()?.takeIf { it.isNotEmpty() }?.let { buffered ->
+            synchronized(acpSession.stateLock) {
+                acpSession.pendingPromptsBeforeReady.addAll(buffered)
+            }
+        }
+        activeAcpSessions[conversationId] = acpSession
 
+        return@withContext try {
             fun sendRpc(id: Int, method: String, params: JSONObject) {
-                val req = JSONObject().apply {
-                    put("jsonrpc", "2.0")
-                    put("id", id)
-                    put("method", method)
-                    put("params", params)
+                synchronized(acpSession.stateLock) {
+                    acpSession.sendRpcLocked(id, method, params)
                 }
-                writer.write(req.toString())
-                writer.newLine()
-                writer.flush()
             }
 
             fun sendRpcResult(reqId: Any, resultObj: JSONObject) {
-                val resp = JSONObject().apply {
-                    put("jsonrpc", "2.0")
-                    put("id", reqId)
-                    put("result", resultObj)
-                }
-                writer.write(resp.toString())
-                writer.newLine()
-                writer.flush()
+                acpSession.sendRpcResult(reqId, resultObj)
             }
 
             fun sendRpcError(reqId: Any, code: Int, message: String) {
-                val resp = JSONObject().apply {
-                    put("jsonrpc", "2.0")
-                    put("id", reqId)
-                    put("error", JSONObject().apply {
-                        put("code", code)
-                        put("message", message)
-                    })
-                }
-                writer.write(resp.toString())
-                writer.newLine()
-                writer.flush()
+                acpSession.sendRpcError(reqId, code, message)
             }
 
             fun handleServerRequest(reqId: Any, method: String, params: JSONObject) {
@@ -969,7 +1078,7 @@ object EngineExecutor {
                 }
             }
 
-            fun readUntilResponse(expectedId: Int): JSONObject? {
+            fun readUntilResponse(expectedId: Int, followLatestPrompt: Boolean = false): JSONObject? {
                 var line: String?
                 while (reader.readLine().also { line = it } != null) {
                     val trimmed = line?.trim().orEmpty()
@@ -1002,7 +1111,16 @@ object EngineExecutor {
                             }
                             "tool_call", "tool_call_update" -> {
                                 flushThoughtDone()
-                                val toolName = upd.optString("name").ifBlank { upd.optString("title", "tool") }
+                                val sessionUpdateKind = upd.optString("sessionUpdate")
+                                val rawToolName = upd.optString("name").ifBlank { upd.optString("title") }
+                                val toolName = if (rawToolName.isNotBlank()) {
+                                    rawToolName
+                                } else if (sessionUpdateKind == "tool_call") {
+                                    "tool"
+                                } else {
+                                    ""
+                                }
+                                val toolCallId = upd.optString("toolCallId").trim()
                                 val status = upd.optString("status").lowercase()
                                 val state = if (status == "completed" || status == "failed" || status == "cancelled" || status == "done") {
                                     "DONE"
@@ -1017,6 +1135,7 @@ object EngineExecutor {
                                     put("step_type", "tool")
                                     put("state", state)
                                     put("tool_name", toolName)
+                                    if (toolCallId.isNotBlank()) put("tool_call_id", toolCallId)
                                     put("tool_info", toolInfo)
                                     extractToolOutput(upd)?.let { put("output", it) }
                                 }
@@ -1051,33 +1170,46 @@ object EngineExecutor {
                         if (reqId != null) {
                             handleServerRequest(reqId, method, msg.optJSONObject("params") ?: JSONObject())
                         }
-                    } else if (msg.has("id") && msg.optInt("id", -1) == expectedId) {
-                        return msg
+                    } else if (msg.has("id")) {
+                        val respId = msg.optInt("id", -1)
+                        if (followLatestPrompt) {
+                            var isFinalPromptResponse = false
+                            synchronized(acpSession.stateLock) {
+                                if (respId == acpSession.latestPromptId) {
+                                    acpSession.phase = AcpTurnPhase.CLOSING
+                                    isFinalPromptResponse = true
+                                }
+                            }
+                            if (isFinalPromptResponse) return msg
+                        } else if (respId == expectedId) {
+                            return msg
+                        }
                     }
                 }
                 return null
             }
 
             // 1. Initialize ACP session
-            sendRpc(1, "initialize", JSONObject().apply {
+            val initId = acpSession.nextRpcId.getAndIncrement()
+            sendRpc(initId, "initialize", JSONObject().apply {
                 put("protocolVersion", 1)
                 put("clientCapabilities", JSONObject())
             })
-            val initResp = readUntilResponse(1)
+            val initResp = readUntilResponse(initId)
             if (initResp == null || initResp.has("error")) {
                 return@withContext ACP_UNAVAILABLE
             }
 
             // 2. Resume or create session
-            var nextId = 2
             var sessionResp: JSONObject? = null
             if (!sessionToResume.isNullOrBlank()) {
-                sendRpc(nextId, "session/resume", JSONObject().apply {
+                val resumeId = acpSession.nextRpcId.getAndIncrement()
+                sendRpc(resumeId, "session/resume", JSONObject().apply {
                     put("sessionId", sessionToResume)
                     put("cwd", targetCwd.absolutePath)
                     put("mcpServers", JSONArray())
                 })
-                val resumed = readUntilResponse(nextId++)
+                val resumed = readUntilResponse(resumeId)
                 if (resumed != null && !resumed.has("error")) {
                     sessionResp = resumed
                     activeSessionId = resumed.optJSONObject("result")?.optString("sessionId")
@@ -1085,11 +1217,12 @@ object EngineExecutor {
                 }
             }
             if (sessionResp == null) {
-                sendRpc(nextId, "session/new", JSONObject().apply {
+                val newId = acpSession.nextRpcId.getAndIncrement()
+                sendRpc(newId, "session/new", JSONObject().apply {
                     put("cwd", targetCwd.absolutePath)
                     put("mcpServers", JSONArray())
                 })
-                sessionResp = readUntilResponse(nextId++)
+                sessionResp = readUntilResponse(newId)
                 if (sessionResp == null || sessionResp.has("error")) {
                     return@withContext ACP_UNAVAILABLE
                 }
@@ -1119,38 +1252,66 @@ object EngineExecutor {
                         }
                     }
                     if (matchedModeId != null) {
-                        sendRpc(nextId, "session/set_mode", JSONObject().apply {
+                        val setModeId = acpSession.nextRpcId.getAndIncrement()
+                        sendRpc(setModeId, "session/set_mode", JSONObject().apply {
                             put("sessionId", activeSessionId)
                             put("modeId", matchedModeId)
                         })
-                        readUntilResponse(nextId++)
+                        readUntilResponse(setModeId)
                     }
                 }
             }
             if (!cliModelId.isNullOrBlank()) {
                 val candidates = resolveAcpModelCandidates(cliModelId, thinkingEffort, sessionResult)
                 for (candidate in candidates) {
-                    sendRpc(nextId, "session/set_model", JSONObject().apply {
+                    val setModelId = acpSession.nextRpcId.getAndIncrement()
+                    sendRpc(setModelId, "session/set_model", JSONObject().apply {
                         put("sessionId", activeSessionId)
                         put("modelId", candidate)
                     })
-                    val setModelResp = readUntilResponse(nextId++)
+                    val setModelResp = readUntilResponse(setModelId)
                     if (setModelResp != null && !setModelResp.has("error")) {
                         break
                     }
                 }
             }
 
-            // 4. Run prompt turn
-            val promptId = nextId++
-            sendRpc(promptId, "session/prompt", JSONObject().apply {
-                put("sessionId", activeSessionId)
-                put("prompt", JSONArray().put(JSONObject().apply {
-                    put("type", "text")
-                    put("text", prompt)
-                }))
-            })
-            val promptResp = readUntilResponse(promptId)
+            // 4. Run prompt turn and flush any follow-ups that arrived while initializing
+            val initialPromptId: Int
+            synchronized(acpSession.stateLock) {
+                acpSession.sessionId = activeSessionId
+                initialPromptId = acpSession.nextRpcId.getAndIncrement()
+                acpSession.latestPromptId = initialPromptId
+                acpSession.sendRpcLocked(
+                    initialPromptId,
+                    "session/prompt",
+                    JSONObject().apply {
+                        put("sessionId", activeSessionId)
+                        put("prompt", JSONArray().put(JSONObject().apply {
+                            put("type", "text")
+                            put("text", prompt)
+                        }))
+                    }
+                )
+                for (extraPrompt in acpSession.pendingPromptsBeforeReady) {
+                    val extraId = acpSession.nextRpcId.getAndIncrement()
+                    acpSession.latestPromptId = extraId
+                    acpSession.sendRpcLocked(
+                        extraId,
+                        "session/prompt",
+                        JSONObject().apply {
+                            put("sessionId", activeSessionId)
+                            put("prompt", JSONArray().put(JSONObject().apply {
+                                put("type", "text")
+                                put("text", extraPrompt)
+                            }))
+                        }
+                    )
+                }
+                acpSession.pendingPromptsBeforeReady.clear()
+                acpSession.phase = AcpTurnPhase.PROMPTING
+            }
+            val promptResp = readUntilResponse(initialPromptId, followLatestPrompt = true)
             flushThoughtDone()
 
             if (promptResp == null) {
@@ -1174,6 +1335,15 @@ object EngineExecutor {
         } catch (_: Exception) {
             if (activeSessionId.isBlank()) ACP_UNAVAILABLE else -1
         } finally {
+            synchronized(acpSession.stateLock) {
+                acpSession.phase = AcpTurnPhase.CLOSING
+                if (acpSession.pendingPromptsBeforeReady.isNotEmpty()) {
+                    val remaining = acpSession.pendingPromptsBeforeReady.toList()
+                    acpSession.pendingPromptsBeforeReady.clear()
+                    onSteerFallback?.invoke(remaining)
+                }
+            }
+            activeAcpSessions.remove(conversationId, acpSession)
             try { process.outputStream.close() } catch (_: Exception) {}
             try { process.destroy() } catch (_: Exception) {}
             try { stderrThread.join(500) } catch (_: Exception) {}

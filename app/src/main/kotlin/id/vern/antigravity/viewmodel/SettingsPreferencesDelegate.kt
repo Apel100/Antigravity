@@ -80,7 +80,7 @@ class SettingsPreferencesDelegate {
     private val mutableSkipPermissions = MutableStateFlow(true)
     val skipPermissions: StateFlow<Boolean> = mutableSkipPermissions.asStateFlow()
 
-    private val mutableQueuedMessagesMode = MutableStateFlow("Queue")
+    private val mutableQueuedMessagesMode = MutableStateFlow("Send Immediately")
     val queuedMessagesMode: StateFlow<String> = mutableQueuedMessagesMode.asStateFlow()
 
     private val mutableSecurityPreset = MutableStateFlow("Turbo Mode")
@@ -142,7 +142,7 @@ class SettingsPreferencesDelegate {
         val lineNums = prefs.getBoolean(AntigravityViewModel.KEY_EDITOR_LINE_NUMBERS, true)
         val fontSize = prefs.getInt(AntigravityViewModel.KEY_EDITOR_FONT_SIZE, 13)
         val skipPerms = prefs.getBoolean(AntigravityViewModel.KEY_SKIP_PERMISSIONS, true)
-        val queued = prefs.getString(AntigravityViewModel.KEY_QUEUED_MESSAGES_MODE, "Queue") ?: "Queue"
+        val queued = prefs.getString(AntigravityViewModel.KEY_QUEUED_MESSAGES_MODE, "Send Immediately") ?: "Send Immediately"
         val secPreset = prefs.getString(AntigravityViewModel.KEY_SECURITY_PRESET, "Turbo Mode") ?: "Turbo Mode"
         val planReview = prefs.getString(AntigravityViewModel.KEY_PLAN_REVIEW_POLICY, "Always Ask") ?: "Always Ask"
         val browserJs = prefs.getString(AntigravityViewModel.KEY_BROWSER_JS_POLICY, "Request Review") ?: "Request Review"

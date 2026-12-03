@@ -228,7 +228,7 @@
     <string name="chat_input_placeholder">Ask anything, @ to mention, / for actions</string>
     <string name="chat_queued_messages_title">Queued Messages</string>
     <string name="chat_queued_messages_subtitle">Sends after agent finishes working</string>
-    <string name="chat_queued_messages_subtitle_immediate">Sends next right after current step finishes</string>
+    <string name="chat_queued_messages_subtitle_immediate">Sends into the active turn without stopping</string>
     <string name="chat_queued_btn_process_now">Process now</string>
     <string name="chat_queued_btn_edit">Edit message</string>
     <string name="chat_queued_btn_delete">Delete message</string>
