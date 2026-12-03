@@ -40,7 +40,23 @@ object AgyModelsService {
     private const val CACHE_TTL_MS = 60_000L
 
     val EFFORT_LEVELS = listOf("Low", "Medium", "High", "XHigh", "Max")
-    private val EFFORT_SUFFIXES = listOf("-low", "-medium", "-high", "-xhigh", "-max")
+    private val EFFORT_SUFFIXES = listOf(
+        "-extra-high",
+        "_extra_high",
+        "-extrahigh",
+        "-x-high",
+        "_x_high",
+        "-xhigh",
+        "_xhigh",
+        "-low",
+        "_low",
+        "-medium",
+        "_medium",
+        "-high",
+        "_high",
+        "-max",
+        "_max"
+    )
 
     fun invalidateCache() {
         cachedModelsResult = null
@@ -81,7 +97,13 @@ object AgyModelsService {
         val lower = raw?.trim()?.lowercase() ?: return null
         if (lower.isEmpty()) return null
         return when {
-            lower.contains("xhigh") || lower.contains("x-high") -> "XHigh"
+            lower.contains("xhigh") ||
+                lower.contains("x-high") ||
+                lower.contains("x_high") ||
+                lower.contains("extrahigh") ||
+                lower.contains("extra-high") ||
+                lower.contains("extra_high") ||
+                (lower.contains("extra") && lower.contains("high")) -> "XHigh"
             lower.contains("max") -> "Max"
             lower.contains("low") -> "Low"
             lower.contains("medium") -> "Medium"
@@ -90,19 +112,22 @@ object AgyModelsService {
         }
     }
 
-    fun effortSuffixOf(id: String): String? {
+    private fun matchedEffortSuffixOf(id: String): Pair<String, String>? {
         val lower = id.lowercase()
         for (suffix in EFFORT_SUFFIXES) {
             if (lower.endsWith(suffix)) {
-                return normalizeEffort(suffix.removePrefix("-"))
+                val normalized = normalizeEffort(suffix.trimStart('-', '_')) ?: continue
+                return Pair(suffix, normalized)
             }
         }
         return null
     }
 
+    fun effortSuffixOf(id: String): String? = matchedEffortSuffixOf(id)?.second
+
     private fun splitDisplayName(raw: String): Pair<String, String?> {
         val trimmed = raw.trim()
-        val match = Regex("\\((Low|Medium|High|XHigh|Max|Thinking)\\)\\s*$").find(trimmed)
+        val match = Regex("\\((Low|Medium|High|XHigh|X-High|Extra\\s*High|Max|Thinking)\\)\\s*$", RegexOption.IGNORE_CASE).find(trimmed)
             ?: return Pair(trimmed, null)
         val name = trimmed.substring(0, match.range.first).trim()
         return Pair(name, match.groupValues[1])
@@ -402,10 +427,10 @@ object AgyModelsService {
     }
 
     fun displayNameForId(id: String): String {
-        val effort = effortSuffixOf(id)
         val cleanId = id.replace(Regex("-tiered(?=-|$)", RegexOption.IGNORE_CASE), "")
-        val base = if (effort != null) {
-            cleanId.substring(0, cleanId.length - effort.length - 1)
+        val matchedSuffix = matchedEffortSuffixOf(cleanId)
+        val base = if (matchedSuffix != null) {
+            cleanId.substring(0, cleanId.length - matchedSuffix.first.length)
         } else {
             cleanId
         }

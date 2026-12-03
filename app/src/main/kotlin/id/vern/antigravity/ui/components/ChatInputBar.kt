@@ -48,6 +48,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
@@ -106,6 +107,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.vern.antigravity.R
 import id.vern.antigravity.data.AttachedFile
+import id.vern.antigravity.data.MentionSuggestion
 import id.vern.antigravity.data.QueuedMessage
 import id.vern.antigravity.data.RunningTask
 import id.vern.antigravity.data.RunningSubagent
@@ -203,6 +205,8 @@ fun ChatInputBar(
     onSubagentClick: (RunningSubagent) -> Unit = {},
     onStopSubagent: (String) -> Unit = {},
     onGetWorkspaceFiles: (String) -> List<String> = { emptyList() },
+    onGetMentionSuggestions: ((String) -> List<MentionSuggestion>)? = null,
+    onPasteClipboardClick: (() -> Unit)? = null,
     slashActions: List<SlashAction> = emptyList(),
     onSlashMenuOpened: () -> Unit = {},
     externalInputText: String? = null,
@@ -316,14 +320,13 @@ fun ChatInputBar(
 
         AnimatedVisibility(visible = showMentions) {
             val matchingBuiltins = defaultMentions.filter { it.token.contains(atQuery) }
-            val matchingFiles = remember(atQuery) {
-                onGetWorkspaceFiles(atQuery).take(8).map { path ->
-                    MentionItem(path, R.string.chat_mention_file, Icons.Default.Description, isFile = true)
+            val dynamicMentions = remember(atQuery) {
+                onGetMentionSuggestions?.invoke(atQuery) ?: onGetWorkspaceFiles(atQuery).take(8).map { path ->
+                    MentionSuggestion(token = path, category = "File", subtitle = "Workspace file", isFile = true)
                 }
             }
-            val allMentions = matchingBuiltins + matchingFiles
 
-            if (allMentions.isNotEmpty()) {
+            if (matchingBuiltins.isNotEmpty() || dynamicMentions.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -340,8 +343,8 @@ fun ChatInputBar(
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                         )
-                        LazyColumn(modifier = Modifier.heightIn(max = 200.dp)) {
-                            items(allMentions, key = { it.token }) { item ->
+                        LazyColumn(modifier = Modifier.heightIn(max = 210.dp)) {
+                            items(matchingBuiltins, key = { "builtin-${it.token}" }) { item ->
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
@@ -352,15 +355,57 @@ fun ChatInputBar(
                                         }
                                         .padding(horizontal = 14.dp, vertical = 7.dp)
                                 ) {
+                                    Icon(
+                                        imageVector = item.icon,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "@${item.token}",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = stringResource(item.descRes),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            items(dynamicMentions, key = { "dyn-${it.category}-${it.token}" }) { item ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val prefix = inputText.substring(0, atIndex)
+                                            inputText = "$prefix${item.insertText}"
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                ) {
                                     if (item.isFile) {
                                         FileBadge(fileName = item.token)
                                     } else {
-                                        Icon(
-                                            imageVector = item.icon,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                        ) {
+                                            Text(
+                                                text = item.category,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                            )
+                                        }
                                     }
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
@@ -375,7 +420,7 @@ fun ChatInputBar(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = stringResource(item.descRes),
+                                            text = item.subtitle,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                             maxLines = 1,
@@ -972,6 +1017,23 @@ fun ChatInputBar(
                                 tint = if (canAddMoreAttachments) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
                                 modifier = Modifier.size(20.dp)
                             )
+                        }
+
+                        if (onPasteClipboardClick != null) {
+                            Box(
+                                modifier = Modifier
+                                    .requiredSize(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onPasteClipboardClick() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentPaste,
+                                    contentDescription = "Paste from clipboard",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
 
                         Spacer(modifier = Modifier.width(4.dp))

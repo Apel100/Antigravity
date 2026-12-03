@@ -21,6 +21,60 @@ class GitStatusDelegate {
     private val mutableLoadingDiffs = MutableStateFlow<Set<String>>(emptySet())
     val loadingDiffs: StateFlow<Set<String>> = mutableLoadingDiffs.asStateFlow()
 
+    private val mutableCurrentBranch = MutableStateFlow("")
+    val currentBranch: StateFlow<String> = mutableCurrentBranch.asStateFlow()
+
+    private val mutableBranches = MutableStateFlow<List<String>>(emptyList())
+    val branches: StateFlow<List<String>> = mutableBranches.asStateFlow()
+
+    private val mutableWorktrees = MutableStateFlow<List<String>>(emptyList())
+    val worktrees: StateFlow<List<String>> = mutableWorktrees.asStateFlow()
+
+    suspend fun fetchBranchInfo(context: Context, workspacePath: String?) = withContext(Dispatchers.IO) {
+        val rootDir = workspacePath?.let { File(it) }
+        if (rootDir == null || !rootDir.exists() || !File(rootDir, ".git").exists()) {
+            mutableCurrentBranch.value = ""
+            mutableBranches.value = emptyList()
+            mutableWorktrees.value = emptyList()
+            return@withContext
+        }
+        var current = ""
+        val branchList = mutableListOf<String>()
+        val worktreeList = mutableListOf<String>()
+        try {
+            EngineExecutor.executeCommand(context, "cd '${rootDir.absolutePath}' && git branch --show-current 2>/dev/null") { line, _ ->
+                if (line.isNotBlank() && current.isBlank()) current = line.trim()
+            }
+            EngineExecutor.executeCommand(context, "cd '${rootDir.absolutePath}' && git branch --format='%(refname:short)' 2>/dev/null") { line, _ ->
+                val b = line.trim()
+                if (b.isNotBlank()) branchList.add(b)
+            }
+            EngineExecutor.executeCommand(context, "cd '${rootDir.absolutePath}' && git worktree list --porcelain 2>/dev/null") { line, _ ->
+                if (line.startsWith("worktree ")) {
+                    worktreeList.add(line.removePrefix("worktree ").trim())
+                }
+            }
+        } catch (_: Exception) {}
+        mutableCurrentBranch.value = current
+        mutableBranches.value = branchList
+        mutableWorktrees.value = worktreeList
+    }
+
+    suspend fun runGitAction(context: Context, workspacePath: String?, gitCommand: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val rootDir = workspacePath?.let { File(it) }
+        if (rootDir == null || !rootDir.exists() || !File(rootDir, ".git").exists()) {
+            return@withContext Pair(false, "Not a Git repository")
+        }
+        val sb = StringBuilder()
+        val exit = EngineExecutor.executeCommand(context, "cd '${rootDir.absolutePath}' && $gitCommand") { line, _ ->
+            if (line.isNotBlank()) sb.appendLine(line)
+        }
+        fetchBranchInfo(context, workspacePath)
+        fetchGitChangedFiles(context, workspacePath)
+        clearDiffCache()
+        Pair(exit == 0, sb.toString().trim().ifBlank { if (exit == 0) "Done" else "Git command exited with $exit" })
+    }
+
     suspend fun fetchGitChangedFiles(context: Context, workspacePath: String?): List<ChangedFileItem> = withContext(Dispatchers.IO) {
         val list = mutableListOf<ChangedFileItem>()
         val rootDir = workspacePath?.let { File(it) }

@@ -13,6 +13,7 @@ data class McpServerItem(
     val command: String = "",
     val args: List<String> = emptyList(),
     val env: Map<String, String> = emptyMap(),
+    val headers: Map<String, String> = emptyMap(),
     val url: String = "",
     val source: String = "global",
     val isRemote: Boolean = false,
@@ -73,6 +74,15 @@ object McpConfigService {
                                 envMap[ek] = envObj.optString(ek, "")
                             }
                         }
+                        val headersMap = mutableMapOf<String, String>()
+                        val headersObj = cfg.optJSONObject("headers")
+                        if (headersObj != null) {
+                            val hKeys = headersObj.keys()
+                            while (hKeys.hasNext()) {
+                                val hk = hKeys.next()
+                                headersMap[hk] = headersObj.optString(hk, "")
+                            }
+                        }
                         val isRemote = url.isNotBlank()
                         val disabled = cfg.optBoolean("disabled", false)
                         servers.add(
@@ -81,6 +91,7 @@ object McpConfigService {
                                 command = cmd,
                                 args = argsList,
                                 env = envMap,
+                                headers = headersMap,
                                 url = url,
                                 source = "Global",
                                 isRemote = isRemote,
@@ -155,6 +166,11 @@ object McpConfigService {
             val serverObj = JSONObject()
             if (server.isRemote) {
                 serverObj.put("url", server.url.trim())
+                if (server.headers.isNotEmpty()) {
+                    val hObj = JSONObject()
+                    server.headers.forEach { (k, v) -> hObj.put(k, v) }
+                    serverObj.put("headers", hObj)
+                }
             } else {
                 serverObj.put("command", server.command.trim())
                 if (server.args.isNotEmpty()) {
@@ -243,6 +259,43 @@ object McpConfigService {
         } catch (e: Exception) {
             Log.e(TAG, "Invalid JSON in saveRawConfig: ${e.message}", e)
             false
+        }
+    }
+
+    fun ensureBuiltinBrowserMcp(context: Context) {
+        try {
+            val prefix = File(context.filesDir, "usr")
+            val pythonBin = File(prefix, "bin/python3")
+            val mcpScript = File(prefix, "bin/agy-browser-mcp")
+            if (!mcpScript.exists()) return
+
+            val primaryFile = getPrimaryConfigFile(context)
+            val root = if (primaryFile.exists() && primaryFile.length() > 0) {
+                val t = primaryFile.readText(Charsets.UTF_8).trim()
+                if (t.startsWith("{")) JSONObject(t) else JSONObject()
+            } else {
+                JSONObject()
+            }
+            val mcpServers = root.optJSONObject("mcpServers") ?: JSONObject().also { root.put("mcpServers", it) }
+            if (mcpServers.has("android-browser")) return
+
+            val serverObj = JSONObject().apply {
+                put("command", if (pythonBin.exists()) pythonBin.absolutePath else "python3")
+                put("args", JSONArray().put(mcpScript.absolutePath))
+            }
+            mcpServers.put("android-browser", serverObj)
+            val jsonStr = root.toString(2)
+
+            for (target in getCandidateFiles(context)) {
+                try {
+                    target.parentFile?.mkdirs()
+                    target.writeText(jsonStr, Charsets.UTF_8)
+                    target.setReadable(true, false)
+                    target.setWritable(true, false)
+                } catch (_: Exception) {}
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed registering built-in android-browser MCP: ${e.message}")
         }
     }
 }

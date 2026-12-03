@@ -14,6 +14,7 @@ import id.vern.antigravity.service.RuleItem
 import id.vern.antigravity.data.AccentColor
 import id.vern.antigravity.data.AppearanceConfig
 import id.vern.antigravity.data.ModelAvailability
+import id.vern.antigravity.data.ProjectOverrides
 import id.vern.antigravity.data.ThemeMode
 import id.vern.antigravity.data.ThemePreset
 import id.vern.antigravity.data.UserQuotaSummary
@@ -94,6 +95,18 @@ class SettingsPreferencesDelegate {
     private val mutableEnableCreditOverages = MutableStateFlow(false)
     val enableCreditOverages: StateFlow<Boolean> = mutableEnableCreditOverages.asStateFlow()
 
+    private val mutableKnowledgeWorkLayout = MutableStateFlow(false)
+    val knowledgeWorkLayout: StateFlow<Boolean> = mutableKnowledgeWorkLayout.asStateFlow()
+
+    private val mutableActiveAgent = MutableStateFlow("")
+    val activeAgent: StateFlow<String> = mutableActiveAgent.asStateFlow()
+
+    private val mutableBrowserAllowlist = MutableStateFlow("")
+    val browserAllowlist: StateFlow<String> = mutableBrowserAllowlist.asStateFlow()
+
+    private val mutableProjectOverrides = MutableStateFlow<Map<String, ProjectOverrides>>(emptyMap())
+    val projectOverrides: StateFlow<Map<String, ProjectOverrides>> = mutableProjectOverrides.asStateFlow()
+
     private val mutablePermissionState = MutableStateFlow(PermissionGrantsState())
     val permissionState: StateFlow<PermissionGrantsState> = mutablePermissionState.asStateFlow()
 
@@ -134,6 +147,10 @@ class SettingsPreferencesDelegate {
         val planReview = prefs.getString(AntigravityViewModel.KEY_PLAN_REVIEW_POLICY, "Always Ask") ?: "Always Ask"
         val browserJs = prefs.getString(AntigravityViewModel.KEY_BROWSER_JS_POLICY, "Request Review") ?: "Request Review"
         val creditOverages = prefs.getBoolean(AntigravityViewModel.KEY_ENABLE_CREDIT_OVERAGES, false)
+        val knowledgeWork = prefs.getBoolean(AntigravityViewModel.KEY_KNOWLEDGE_WORK_LAYOUT, false)
+        val agentName = prefs.getString(AntigravityViewModel.KEY_ACTIVE_AGENT, "") ?: ""
+        val allowlist = prefs.getString(AntigravityViewModel.KEY_BROWSER_ALLOWLIST, "") ?: ""
+        val overridesJson = prefs.getString(AntigravityViewModel.KEY_PROJECT_OVERRIDES, "{}") ?: "{}"
 
         mutableAppearanceConfig.value = AppearanceConfig(
             themeMode = themeMode,
@@ -173,6 +190,10 @@ class SettingsPreferencesDelegate {
         mutablePlanReviewPolicy.value = planReview
         mutableBrowserJsPolicy.value = browserJs
         mutableEnableCreditOverages.value = creditOverages
+        mutableKnowledgeWorkLayout.value = knowledgeWork
+        mutableActiveAgent.value = agentName
+        mutableBrowserAllowlist.value = allowlist
+        mutableProjectOverrides.value = decodeProjectOverrides(overridesJson)
 
         if (!savedWorkspace.isNullOrBlank() && File(savedWorkspace).exists()) {
             onWorkspaceLoaded(savedWorkspace)
@@ -427,6 +448,80 @@ class SettingsPreferencesDelegate {
         val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(AntigravityViewModel.KEY_ENABLE_CREDIT_OVERAGES, enabled).apply()
         onLog("Models", "AI credit overages set to: $enabled")
+    }
+
+    fun setKnowledgeWorkLayout(context: Context, enabled: Boolean, onLog: (String, String) -> Unit) {
+        mutableKnowledgeWorkLayout.value = enabled
+        val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(AntigravityViewModel.KEY_KNOWLEDGE_WORK_LAYOUT, enabled).apply()
+        onLog("Appearance", "Workspace layout set to: ${if (enabled) "Knowledge Work" else "Developer"}")
+    }
+
+    fun setActiveAgent(context: Context, agentName: String, onLog: (String, String) -> Unit) {
+        val clean = agentName.trim()
+        mutableActiveAgent.value = clean
+        val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(AntigravityViewModel.KEY_ACTIVE_AGENT, clean).apply()
+        onLog("Agent", "Active agent set to: ${clean.ifBlank { "Default" }}")
+    }
+
+    fun setBrowserAllowlist(context: Context, allowlist: String, onLog: (String, String) -> Unit) {
+        mutableBrowserAllowlist.value = allowlist
+        val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(AntigravityViewModel.KEY_BROWSER_ALLOWLIST, allowlist).apply()
+        onLog("Browser", "Browser domain allowlist updated")
+    }
+
+    fun setProjectOverride(context: Context, override: ProjectOverrides, onLog: (String, String) -> Unit) {
+        if (override.projectPath.isBlank()) return
+        val updated = mutableProjectOverrides.value.toMutableMap()
+        if (override.securityPreset.isBlank() &&
+            override.nonWorkspaceFileAccess.isBlank() &&
+            override.internetAccess.isBlank() &&
+            override.terminalSandbox == null
+        ) {
+            updated.remove(override.projectPath)
+        } else {
+            updated[override.projectPath] = override
+        }
+        mutableProjectOverrides.value = updated
+        val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(AntigravityViewModel.KEY_PROJECT_OVERRIDES, encodeProjectOverrides(updated)).apply()
+        onLog("Project", "Updated overrides for ${File(override.projectPath).name}")
+    }
+
+    private fun decodeProjectOverrides(rawJson: String): Map<String, ProjectOverrides> {
+        val map = mutableMapOf<String, ProjectOverrides>()
+        try {
+            val root = org.json.JSONObject(rawJson)
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val path = keys.next()
+                val obj = root.optJSONObject(path) ?: continue
+                map[path] = ProjectOverrides(
+                    projectPath = path,
+                    securityPreset = obj.optString("securityPreset", ""),
+                    nonWorkspaceFileAccess = obj.optString("nonWorkspaceFileAccess", ""),
+                    internetAccess = obj.optString("internetAccess", ""),
+                    terminalSandbox = if (obj.has("terminalSandbox") && !obj.isNull("terminalSandbox")) obj.optBoolean("terminalSandbox") else null
+                )
+            }
+        } catch (_: Exception) {}
+        return map
+    }
+
+    private fun encodeProjectOverrides(map: Map<String, ProjectOverrides>): String {
+        val root = org.json.JSONObject()
+        map.forEach { (path, ov) ->
+            val obj = org.json.JSONObject().apply {
+                put("securityPreset", ov.securityPreset)
+                put("nonWorkspaceFileAccess", ov.nonWorkspaceFileAccess)
+                put("internetAccess", ov.internetAccess)
+                if (ov.terminalSandbox != null) put("terminalSandbox", ov.terminalSandbox)
+            }
+            root.put(path, obj)
+        }
+        return root.toString()
     }
 
     fun refreshPermissions(context: Context, scope: CoroutineScope) {

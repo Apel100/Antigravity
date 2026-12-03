@@ -27,7 +27,15 @@ import id.vern.antigravity.data.AgentStepKind
 import id.vern.antigravity.data.ChangedFileDetail
 import id.vern.antigravity.data.ChangedFileItem
 import id.vern.antigravity.data.OpenTab
+import id.vern.antigravity.data.ArtifactComment
 import id.vern.antigravity.data.ArtifactFileItem
+import id.vern.antigravity.data.CustomAgentItem
+import id.vern.antigravity.data.HookRuleItem
+import id.vern.antigravity.data.MentionSuggestion
+import id.vern.antigravity.data.PendingPermissionPrompt
+import id.vern.antigravity.data.PendingQuestionPrompt
+import id.vern.antigravity.data.ProjectOverrides
+import id.vern.antigravity.data.SwarmMemberInfo
 import id.vern.antigravity.data.TurnFileChanges
 import id.vern.antigravity.data.EngineStatus
 import id.vern.antigravity.data.ExecutionLogEntry
@@ -44,6 +52,7 @@ import id.vern.antigravity.data.SlashAction
 import id.vern.antigravity.data.SlashCommandParser
 import id.vern.antigravity.data.SYSTEM_SLASH_COMMANDS
 import id.vern.antigravity.data.mergeDynamicSlashActions
+import id.vern.antigravity.service.AgentAndHookConfigService
 import id.vern.antigravity.service.AgentCompletionNotification
 import id.vern.antigravity.service.AgyModelsService
 import id.vern.antigravity.service.CliModel
@@ -200,6 +209,10 @@ class AntigravityViewModel : ViewModel() {
         const val KEY_PLAN_REVIEW_POLICY = "ag_plan_review_policy"
         const val KEY_BROWSER_JS_POLICY = "ag_browser_js_policy"
         const val KEY_ENABLE_CREDIT_OVERAGES = "ag_enable_credit_overages"
+        const val KEY_KNOWLEDGE_WORK_LAYOUT = "ag_knowledge_work_layout"
+        const val KEY_ACTIVE_AGENT = "ag_active_agent"
+        const val KEY_BROWSER_ALLOWLIST = "ag_browser_allowlist"
+        const val KEY_PROJECT_OVERRIDES = "ag_project_overrides"
         const val KEY_USER_PROJECTS = "ag_user_projects"
         const val KEY_CONVERSATION_HISTORY = "ag_conversation_history"
         const val KEY_LAST_ACTIVE_CONV_ID = "ag_last_active_conv_id"
@@ -243,6 +256,10 @@ class AntigravityViewModel : ViewModel() {
     val planReviewPolicy: StateFlow<String> = settingsPreferencesDelegate.planReviewPolicy
     val browserJsPolicy: StateFlow<String> = settingsPreferencesDelegate.browserJsPolicy
     val enableCreditOverages: StateFlow<Boolean> = settingsPreferencesDelegate.enableCreditOverages
+    val knowledgeWorkLayout: StateFlow<Boolean> = settingsPreferencesDelegate.knowledgeWorkLayout
+    val activeAgent: StateFlow<String> = settingsPreferencesDelegate.activeAgent
+    val browserAllowlist: StateFlow<String> = settingsPreferencesDelegate.browserAllowlist
+    val projectOverrides: StateFlow<Map<String, ProjectOverrides>> = settingsPreferencesDelegate.projectOverrides
     val permissionState: StateFlow<PermissionGrantsState> = settingsPreferencesDelegate.permissionState
     val installedRulesList: StateFlow<List<RuleItem>> = settingsPreferencesDelegate.installedRulesList
     val mcpServers: StateFlow<List<McpServerItem>> = settingsPreferencesDelegate.mcpServers
@@ -541,6 +558,53 @@ class AntigravityViewModel : ViewModel() {
     private val mutableShowModelSelector = MutableStateFlow(false)
     val showModelSelector: StateFlow<Boolean> = mutableShowModelSelector.asStateFlow()
 
+    private val mutableShowUsageLimitsDialog = MutableStateFlow(false)
+    val showUsageLimitsDialog: StateFlow<Boolean> = mutableShowUsageLimitsDialog.asStateFlow()
+
+    private val mutableShowChangelogDialog = MutableStateFlow(false)
+    val showChangelogDialog: StateFlow<Boolean> = mutableShowChangelogDialog.asStateFlow()
+
+    private val mutableChangelogText = MutableStateFlow<String?>(null)
+    val changelogText: StateFlow<String?> = mutableChangelogText.asStateFlow()
+
+    private val mutableIsChangelogLoading = MutableStateFlow(false)
+    val isChangelogLoading: StateFlow<Boolean> = mutableIsChangelogLoading.asStateFlow()
+
+    private val mutableRemoteControlStatus = MutableStateFlow<String?>(null)
+    val remoteControlStatus: StateFlow<String?> = mutableRemoteControlStatus.asStateFlow()
+
+    private val mutableIsRemoteControlBusy = MutableStateFlow(false)
+    val isRemoteControlBusy: StateFlow<Boolean> = mutableIsRemoteControlBusy.asStateFlow()
+
+    private val mutablePendingPermissionPrompt = MutableStateFlow<PendingPermissionPrompt?>(null)
+    val pendingPermissionPrompt: StateFlow<PendingPermissionPrompt?> = mutablePendingPermissionPrompt.asStateFlow()
+    private var permissionLatch: java.util.concurrent.CountDownLatch? = null
+    private var permissionDecision: String? = null
+
+    private val mutablePendingQuestionPrompt = MutableStateFlow<PendingQuestionPrompt?>(null)
+    val pendingQuestionPrompt: StateFlow<PendingQuestionPrompt?> = mutablePendingQuestionPrompt.asStateFlow()
+    private var questionLatch: java.util.concurrent.CountDownLatch? = null
+    private var questionAnswers: Map<Int, String>? = null
+
+    private val mutableArtifactComments = MutableStateFlow<Map<String, List<ArtifactComment>>>(emptyMap())
+    val artifactComments: StateFlow<Map<String, List<ArtifactComment>>> = mutableArtifactComments.asStateFlow()
+
+    private val mutableCustomAgents = MutableStateFlow<List<CustomAgentItem>>(emptyList())
+    val customAgents: StateFlow<List<CustomAgentItem>> = mutableCustomAgents.asStateFlow()
+
+    private val mutableHooks = MutableStateFlow<List<HookRuleItem>>(emptyList())
+    val hooks: StateFlow<List<HookRuleItem>> = mutableHooks.asStateFlow()
+
+    private val mutableHooksRawJson = MutableStateFlow("{}")
+    val hooksRawJson: StateFlow<String> = mutableHooksRawJson.asStateFlow()
+
+    private val mutableSwarmMembers = MutableStateFlow<List<SwarmMemberInfo>>(emptyList())
+    val swarmMembers: StateFlow<List<SwarmMemberInfo>> = mutableSwarmMembers.asStateFlow()
+
+    val gitCurrentBranch: StateFlow<String> = gitStatusDelegate.currentBranch
+    val gitBranches: StateFlow<List<String>> = gitStatusDelegate.branches
+    val gitWorktrees: StateFlow<List<String>> = gitStatusDelegate.worktrees
+
     fun loadPreferences(context: Context) {
         settingsPreferencesDelegate.loadPreferences(
             context = context,
@@ -553,6 +617,8 @@ class AntigravityViewModel : ViewModel() {
         refreshSkills(context)
         refreshPlugins(context)
         refreshMcpServers(context)
+        refreshCustomAgents(context)
+        refreshHooks(context)
         loadProjects(context)
         loadConversationHistory(context)
     }
@@ -610,6 +676,196 @@ class AntigravityViewModel : ViewModel() {
 
     fun setEnableCreditOverages(context: Context, enabled: Boolean) =
         settingsPreferencesDelegate.setEnableCreditOverages(context, enabled, ::addLog)
+
+    fun setKnowledgeWorkLayout(context: Context, enabled: Boolean) =
+        settingsPreferencesDelegate.setKnowledgeWorkLayout(context, enabled, ::addLog)
+
+    fun setActiveAgent(context: Context, agentName: String) =
+        settingsPreferencesDelegate.setActiveAgent(context, agentName, ::addLog)
+
+    fun setBrowserAllowlist(context: Context, allowlist: String) =
+        settingsPreferencesDelegate.setBrowserAllowlist(context, allowlist, ::addLog)
+
+    fun setProjectOverride(context: Context, override: ProjectOverrides) =
+        settingsPreferencesDelegate.setProjectOverride(context, override, ::addLog)
+
+    fun effectiveSecurityPreset(projectPath: String = workspacePath.value): String {
+        val ov = projectOverrides.value[projectPath]?.securityPreset?.takeIf { it.isNotBlank() }
+        return ov ?: securityPreset.value
+    }
+
+    fun resolvePermissionPrompt(optionId: String?) {
+        permissionDecision = optionId
+        mutablePendingPermissionPrompt.value = null
+        permissionLatch?.countDown()
+        permissionLatch = null
+    }
+
+    fun resolveQuestionPrompt(answers: Map<Int, String>?) {
+        questionAnswers = answers
+        mutablePendingQuestionPrompt.value = null
+        questionLatch?.countDown()
+        questionLatch = null
+    }
+
+    fun addArtifactComment(artifactPath: String, lineNumber: Int?, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val comment = ArtifactComment(
+            id = UUID.randomUUID().toString(),
+            artifactPath = artifactPath,
+            lineNumber = lineNumber,
+            text = clean
+        )
+        mutableArtifactComments.update { map ->
+            val current = map[artifactPath].orEmpty()
+            map + (artifactPath to (current + comment))
+        }
+    }
+
+    fun removeArtifactComment(artifactPath: String, commentId: String) {
+        mutableArtifactComments.update { map ->
+            val filtered = map[artifactPath].orEmpty().filterNot { it.id == commentId }
+            if (filtered.isEmpty()) map - artifactPath else map + (artifactPath to filtered)
+        }
+    }
+
+    fun submitArtifactReview(context: Context, artifactPath: String) {
+        val comments = mutableArtifactComments.value[artifactPath].orEmpty()
+        val fileName = File(artifactPath).name
+        val message = if (comments.isEmpty()) {
+            "Proceed"
+        } else {
+            buildString {
+                appendLine("Review feedback on `$fileName` ($artifactPath):")
+                comments.forEach { c ->
+                    val lineLabel = c.lineNumber?.let { "Line $it: " } ?: ""
+                    appendLine("- $lineLabel${c.text}")
+                }
+            }.trim()
+        }
+        mutableArtifactComments.update { it - artifactPath }
+        sendMessage(context, message)
+    }
+
+    fun refreshCustomAgents(context: Context) {
+        viewModelScope.launch {
+            mutableCustomAgents.value = AgentAndHookConfigService.loadCustomAgents(context)
+        }
+    }
+
+    fun saveCustomAgent(context: Context, name: String, description: String, instructions: String, onDone: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val ok = AgentAndHookConfigService.saveCustomAgent(context, name, description, instructions)
+            if (ok) {
+                mutableCustomAgents.value = AgentAndHookConfigService.loadCustomAgents(context)
+                addLog("Agents", "Saved custom agent: $name")
+            }
+            onDone(ok)
+        }
+    }
+
+    fun deleteCustomAgent(context: Context, name: String) {
+        viewModelScope.launch {
+            if (AgentAndHookConfigService.deleteCustomAgent(context, name)) {
+                if (activeAgent.value.equals(name, ignoreCase = true)) {
+                    setActiveAgent(context, "")
+                }
+                mutableCustomAgents.value = AgentAndHookConfigService.loadCustomAgents(context)
+                addLog("Agents", "Deleted custom agent: $name")
+            }
+        }
+    }
+
+    fun refreshHooks(context: Context) {
+        viewModelScope.launch {
+            val (list, raw) = AgentAndHookConfigService.loadHooks(context)
+            mutableHooks.value = list
+            mutableHooksRawJson.value = raw
+        }
+    }
+
+    fun saveRawHooks(context: Context, rawJson: String, onDone: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val ok = AgentAndHookConfigService.saveRawHooks(context, rawJson)
+            if (ok) refreshHooks(context)
+            onDone(ok)
+        }
+    }
+
+    fun toggleHookEnabled(context: Context, hookName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            if (AgentAndHookConfigService.toggleHookEnabled(context, hookName, enabled)) {
+                refreshHooks(context)
+            }
+        }
+    }
+
+    fun deleteHook(context: Context, hookName: String) {
+        viewModelScope.launch {
+            if (AgentAndHookConfigService.deleteHook(context, hookName)) {
+                refreshHooks(context)
+            }
+        }
+    }
+
+    fun refreshGitBranches(context: Context, wsPath: String? = workspacePath.value) {
+        viewModelScope.launch {
+            gitStatusDelegate.fetchBranchInfo(context, wsPath)
+        }
+    }
+
+    fun runGitBranchAction(context: Context, command: String, onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            val (ok, msg) = gitStatusDelegate.runGitAction(context, workspacePath.value, command)
+            addLog("Git", "$command -> $msg", isError = !ok)
+            onComplete(ok, msg)
+        }
+    }
+
+    fun refreshSwarmState(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val members = mutableListOf<SwarmMemberInfo>()
+            val swarmDirs = listOf(
+                File(context.filesDir, "home/.gemini/antigravity-cli/swarm"),
+                File(context.filesDir, ".gemini/antigravity-cli/swarm")
+            )
+            for (dir in swarmDirs) {
+                if (dir.exists() && dir.isDirectory) {
+                    dir.listFiles()?.filter { it.isFile && it.extension == "json" }?.forEach { f ->
+                        try {
+                            val obj = org.json.JSONObject(f.readText())
+                            val mArr = obj.optJSONArray("members")
+                            if (mArr != null) {
+                                for (i in 0 until mArr.length()) {
+                                    val m = mArr.optJSONObject(i) ?: continue
+                                    members.add(
+                                        SwarmMemberInfo(
+                                            name = m.optString("name", "worker-$i"),
+                                            model = m.optString("model", ""),
+                                            status = m.optString("status", "waiting")
+                                        )
+                                    )
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+            if (members.isEmpty() && runningSubagents.value.isNotEmpty()) {
+                runningSubagents.value.forEach { sub ->
+                    members.add(
+                        SwarmMemberInfo(
+                            name = sub.role.ifBlank { sub.typeName.ifBlank { "subagent" } },
+                            model = selectedModel.value,
+                            status = if (sub.isRunning) "working" else "done"
+                        )
+                    )
+                }
+            }
+            mutableSwarmMembers.value = members.distinctBy { it.name }
+        }
+    }
 
     fun refreshPermissions(context: Context) =
         settingsPreferencesDelegate.refreshPermissions(context, viewModelScope)
@@ -1221,6 +1477,78 @@ class AntigravityViewModel : ViewModel() {
         mutableShowModelSelector.value = false
     }
 
+    fun showUsageLimitsDialog() {
+        mutableShowUsageLimitsDialog.value = true
+    }
+
+    fun dismissUsageLimitsDialog() {
+        mutableShowUsageLimitsDialog.value = false
+    }
+
+    fun openChangelogDialog(context: Context, forceRefresh: Boolean = false) {
+        mutableShowChangelogDialog.value = true
+        if (!forceRefresh && !mutableChangelogText.value.isNullOrBlank()) return
+        if (mutableIsChangelogLoading.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            mutableIsChangelogLoading.value = true
+            try {
+                val res = runAgyCapture(context, listOf("changelog"), 15_000L)
+                val body = res?.second?.trim().orEmpty()
+                mutableChangelogText.value = if (body.isNotEmpty()) {
+                    body
+                } else {
+                    "Could not load changelog from `agy changelog`. Ensure the core engine is installed."
+                }
+            } catch (e: Exception) {
+                mutableChangelogText.value = "Failed to load changelog: ${e.message}"
+            } finally {
+                mutableIsChangelogLoading.value = false
+            }
+        }
+    }
+
+    fun dismissChangelogDialog() {
+        mutableShowChangelogDialog.value = false
+    }
+
+    fun refreshRemoteControlStatus(context: Context) {
+        runRemoteControlSubcommand(context, "status")
+    }
+
+    fun startRemoteControl(context: Context) {
+        runRemoteControlSubcommand(context, "start")
+    }
+
+    fun stopRemoteControl(context: Context) {
+        runRemoteControlSubcommand(context, "stop")
+    }
+
+    private fun runRemoteControlSubcommand(context: Context, subcommand: String) {
+        if (mutableIsRemoteControlBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            mutableIsRemoteControlBusy.value = true
+            try {
+                val sb = StringBuilder()
+                val exit = withTimeoutOrNull(15_000L) {
+                    EngineExecutor.executeAgy(context, listOf("remote-control", subcommand)) { line, _ ->
+                        if (line.isNotBlank()) sb.appendLine(line)
+                    }
+                }
+                val output = sb.toString().trim()
+                mutableRemoteControlStatus.value = when {
+                    output.isNotEmpty() -> output
+                    exit == null -> "Timed out running `agy remote-control $subcommand`"
+                    else -> "Command exited with code $exit"
+                }
+                addLog("RemoteControl", "`agy remote-control $subcommand`: ${mutableRemoteControlStatus.value}")
+            } catch (e: Exception) {
+                mutableRemoteControlStatus.value = "Error: ${e.message}"
+            } finally {
+                mutableIsRemoteControlBusy.value = false
+            }
+        }
+    }
+
     fun queueMessage(content: String, attachments: List<AttachedFile> = emptyList()) {
         if (content.isBlank() && attachments.isEmpty()) return
         val item = QueuedMessage(
@@ -1295,6 +1623,188 @@ class AntigravityViewModel : ViewModel() {
             ConversationPersistence.saveConversationHistory(context, listOf(summary) + history)
         }
         loadConversation(context, summary)
+    }
+
+    fun forkConversation(context: Context, summaryId: String? = activeConversationId.value) {
+        val targetId = summaryId ?: return
+        val sourceMessages = if (targetId == activeConversationId.value) {
+            mutableChatMessages.value
+        } else {
+            loadMessagesForConversation(context, targetId)
+        }
+        val baseTitle = conversationHistory.value.firstOrNull { it.id == targetId }?.title ?: conversationTitle.value
+        val newId = UUID.randomUUID().toString()
+        val forkedTitle = "$baseTitle (Fork)"
+        val newSummary = ConversationSummary(
+            id = newId,
+            title = forkedTitle,
+            timestamp = System.currentTimeMillis(),
+            messageCount = sourceMessages.size,
+            isPinned = false,
+            projectPath = workspacePath.value
+        )
+        saveMessagesForConversation(context, newId, sourceMessages)
+        conversationManagerDelegate.updateConversationHistoryDirect { list -> listOf(newSummary) + list }
+        saveConversationHistory(context)
+        loadConversation(context, newSummary)
+        addLog("Chat", "Forked conversation '$baseTitle' -> '$forkedTitle'")
+        Toast.makeText(context, "Conversation forked", Toast.LENGTH_SHORT).show()
+    }
+
+    fun exportConversationMarkdown(context: Context, summaryId: String? = activeConversationId.value): String {
+        val targetId = summaryId ?: ""
+        val msgs = if (targetId == activeConversationId.value || targetId.isBlank()) {
+            mutableChatMessages.value
+        } else {
+            loadMessagesForConversation(context, targetId)
+        }
+        val title = conversationHistory.value.firstOrNull { it.id == targetId }?.title ?: conversationTitle.value
+        return buildString {
+            appendLine("# $title")
+            appendLine()
+            msgs.forEach { m ->
+                val who = when (m.role) {
+                    MessageRole.USER -> "User"
+                    MessageRole.ASSISTANT -> "Assistant"
+                    MessageRole.SYSTEM -> "System"
+                }
+                appendLine("## $who (${m.formattedTime})")
+                if (!m.thinking.isNullOrBlank()) {
+                    appendLine("<details><summary>Thought</summary>\n\n${m.thinking}\n\n</details>\n")
+                }
+                if (m.content.isNotBlank()) {
+                    appendLine(m.content)
+                }
+                appendLine()
+            }
+        }
+    }
+
+    fun exportConversationJson(context: Context, summaryId: String? = activeConversationId.value): String {
+        val targetId = summaryId ?: ""
+        val msgs = if (targetId == activeConversationId.value || targetId.isBlank()) {
+            mutableChatMessages.value
+        } else {
+            loadMessagesForConversation(context, targetId)
+        }
+        val title = conversationHistory.value.firstOrNull { it.id == targetId }?.title ?: conversationTitle.value
+        val arr = org.json.JSONArray()
+        msgs.forEach { m ->
+            arr.put(org.json.JSONObject().apply {
+                put("id", m.id)
+                put("role", m.role.name)
+                put("content", m.content)
+                put("timestamp", m.timestamp)
+                if (!m.thinking.isNullOrBlank()) put("thinking", m.thinking)
+            })
+        }
+        return org.json.JSONObject().apply {
+            put("title", title)
+            put("messages", arr)
+        }.toString(2)
+    }
+
+    fun getMentionSuggestions(query: String): List<MentionSuggestion> {
+        val q = query.trim().lowercase()
+        val out = mutableListOf<MentionSuggestion>()
+        for (path in getWorkspaceFiles(query).take(8)) {
+            out.add(MentionSuggestion(token = path, category = "File", subtitle = "Workspace file", isFile = true))
+        }
+        conversationHistory.value.filter { q.isEmpty() || it.title.lowercase().contains(q) }.take(4).forEach { convo ->
+            val slug = convo.title.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(28).ifBlank { convo.id.take(8) }
+            out.add(MentionSuggestion(token = "conversation:$slug", category = "Conversation", subtitle = convo.title))
+        }
+        installedRulesList.value.filter { q.isEmpty() || it.name.lowercase().contains(q) }.take(4).forEach { r ->
+            out.add(MentionSuggestion(token = "rule:${r.name}", category = "Rule", subtitle = r.filePath))
+        }
+        mcpServers.value.filter { it.isEnabled && (q.isEmpty() || it.name.lowercase().contains(q)) }.take(4).forEach { m ->
+            out.add(MentionSuggestion(token = "mcp:${m.name}", category = "MCP", subtitle = m.displayTarget))
+        }
+        customAgents.value.filter { q.isEmpty() || it.name.lowercase().contains(q) }.take(4).forEach { a ->
+            out.add(MentionSuggestion(token = "agent:${a.name}", category = "Agent", subtitle = a.description))
+        }
+        if (q.isEmpty() || "terminal".contains(q)) {
+            out.add(MentionSuggestion(token = "terminal", category = "Terminal", subtitle = "Include recent terminal output"))
+        }
+        return out
+    }
+
+    fun addScheduledTask(
+        context: Context,
+        name: String,
+        actionText: String,
+        isAiPrompt: Boolean,
+        triggerType: String,
+        triggerValue: String,
+        wakeApp: Boolean,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val args = mutableListOf("task", "add", "--name", name)
+            if (isAiPrompt) {
+                args.add("--prompt"); args.add(actionText)
+            } else {
+                args.add("--command"); args.add(actionText)
+            }
+            if (workspacePath.value.isNotBlank()) {
+                args.add("--project"); args.add(workspacePath.value)
+            }
+            when (triggerType) {
+                "cron" -> { args.add("--cron"); args.add(triggerValue) }
+                "delay" -> { args.add("--delay"); args.add(triggerValue) }
+                "watch-file" -> { args.add("--watch-file"); args.add(triggerValue) }
+                else -> { args.add("--interval"); args.add(triggerValue) }
+            }
+            if (wakeApp) args.add("--wake-app")
+            args.add("--json")
+            val (ok, msg) = runDaemonCliCommand(context, args)
+            loadDaemonTasks(context)
+            withContext(Dispatchers.Main) { onComplete(ok, msg) }
+        }
+    }
+
+    fun runScheduledTaskAction(context: Context, subcommand: String, taskId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runDaemonCliCommand(context, listOf("task", subcommand, taskId, "--json"))
+            loadDaemonTasks(context)
+        }
+    }
+
+    private fun runDaemonCliCommand(context: Context, daemonArgs: List<String>): Pair<Boolean, String> {
+        val daemonBin = File(context.filesDir, "usr/bin/agy-daemon")
+        val pyBin = File(context.filesDir, "usr/bin/python3")
+        if (!daemonBin.exists()) return Pair(false, "agy-daemon not installed")
+        return try {
+            val cmd = if (pyBin.canExecute()) listOf(pyBin.absolutePath, daemonBin.absolutePath) + daemonArgs
+            else listOf(daemonBin.absolutePath) + daemonArgs
+            val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+            pb.environment()["HOME"] = File(context.filesDir, "home").absolutePath
+            pb.environment()["PREFIX"] = File(context.filesDir, "usr").absolutePath
+            val p = pb.start()
+            val out = p.inputStream.bufferedReader().use { it.readText() }.trim()
+            val code = p.waitFor()
+            Pair(code == 0, out)
+        } catch (e: Exception) {
+            Pair(false, e.message ?: "Failed")
+        }
+    }
+
+    fun pasteClipboardAttachment(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        val clip = cm.primaryClip ?: return false
+        if (clip.itemCount <= 0) return false
+        val item = clip.getItemAt(0)
+        val uri = item.uri
+        if (uri != null) {
+            addAttachment(context, uri)
+            return true
+        }
+        val txt = item.text?.toString()
+        if (!txt.isNullOrBlank()) {
+            mutablePendingInputText.value = txt
+            return true
+        }
+        return false
     }
 
     fun loadDaemonTasks(context: Context) {
@@ -1543,7 +2053,8 @@ class AntigravityViewModel : ViewModel() {
         val currentAttachments = if (attachments.isNotEmpty()) attachments else mutableAttachedFiles.value
         if (content.isBlank() && currentAttachments.isEmpty()) return
 
-        if (content.trim().equals("/clear", ignoreCase = true)) {
+        val trimmedCmd = content.trim()
+        if (trimmedCmd.equals("/clear", ignoreCase = true)) {
             val convId = activeConversationId.value
             mutableChatMessages.value = emptyList()
             if (convId != null) {
@@ -1553,6 +2064,17 @@ class AntigravityViewModel : ViewModel() {
                 }
                 saveConversationHistory(context)
             }
+            return
+        }
+
+        if (trimmedCmd.equals("/changelog", ignoreCase = true)) {
+            openChangelogDialog(context)
+            return
+        }
+
+        if (trimmedCmd.equals("/usage", ignoreCase = true)) {
+            refreshUserQuota(context)
+            showUsageLimitsDialog()
             return
         }
 
@@ -1619,6 +2141,36 @@ class AntigravityViewModel : ViewModel() {
         saveLastActiveConversationId(context, convId)
 
         val isShellCommand = content.startsWith("!") || content.startsWith("$ ")
+        if (trimmedCmd.equals("/help", ignoreCase = true)) {
+            val helpText = buildString {
+                appendLine("### Antigravity Commands & Shortcuts")
+                appendLine()
+                appendLine("**Shortcuts:**")
+                appendLine("- `!command` or `$ command` — Run a Linux shell command directly in the workspace")
+                appendLine("- `@filename` — Mention and attach context from workspace files")
+                appendLine()
+                appendLine("**Slash Commands:**")
+                SYSTEM_SLASH_COMMANDS.forEach { action ->
+                    appendLine("- `/${action.cmd}` — ${action.descText.orEmpty()}")
+                }
+            }.trim()
+            val assistantMsg = ChatMessage(
+                id = UUID.randomUUID().toString(),
+                role = MessageRole.ASSISTANT,
+                content = helpText,
+                status = MessageStatus.SENT,
+                thinking = null
+            )
+            val finalMessages = updatedMessages + assistantMsg
+            mutableChatMessages.value = finalMessages
+            conversationManagerDelegate.updateConversationHistoryDirect { list ->
+                list.map { if (it.id == convId) it.copy(messageCount = finalMessages.size) else it }
+            }
+            saveConversationHistory(context)
+            saveMessagesForConversation(context, convId, finalMessages)
+            return
+        }
+
         addLog("Chat", "User prompt: ${effectiveContent.take(150)}")
         if (!isShellCommand && !OAuthManager.hasToken(context)) {
             authDelegate.showGoogleSignInDialog()
@@ -1892,11 +2444,30 @@ class AntigravityViewModel : ViewModel() {
                         outputSb.clear()
 
                         val args = mutableListOf<String>()
-                        val currentSec = securityPreset.value.lowercase()
-                        args.add("--dangerously-skip-permissions")
-                        if (currentSec == "request review" || currentSec == "request_review") {
+                        val currentSec = effectiveSecurityPreset(validWsDir?.absolutePath ?: workspacePath.value).lowercase()
+                        val agentMode = when {
+                            currentSec == "request review" || currentSec == "request_review" -> "plan"
+                            currentSec == "default" || currentSec == "standard" -> "accept-edits"
+                            currentSec == "auto" || currentSec == "permissive" || currentSec.startsWith("turbo") -> "auto"
+                            else -> null
+                        }
+                        val shouldSkipPermissions = currentSec.startsWith("turbo") || currentSec == "auto" || currentSec == "permissive"
+                        if (shouldSkipPermissions) {
+                            args.add("--dangerously-skip-permissions")
+                        }
+                        if (agentMode != null) {
                             args.add("--mode")
-                            args.add("plan")
+                            args.add(agentMode)
+                        }
+                        val selectedAgentName = activeAgent.value.trim()
+                        if (selectedAgentName.isNotBlank()) {
+                            args.add("--agent")
+                            args.add(selectedAgentName)
+                        }
+                        val normalizedEffort = AgyModelsService.normalizeEffort(thinking)?.lowercase()
+                        if (!normalizedEffort.isNullOrBlank()) {
+                            args.add("--effort")
+                            args.add(normalizedEffort)
                         }
                         args.add("--output-format")
                         args.add("stream-json")
@@ -2397,24 +2968,40 @@ class AntigravityViewModel : ViewModel() {
                         }
                     }
 
-                        val useAcp = currentSec != "request review" && currentSec != "request_review"
-                        exitCode = if (useAcp) {
-                            EngineExecutor.executeAgyAcpTurn(
-                                context = context,
-                                prompt = currentPrompt,
-                                cliModelId = cliId.ifBlank { selectedModel.value.ifBlank { null } },
-                                thinkingEffort = thinkingBudget.value,
-                                sessionToResume = sessionToResume,
-                                workingDir = validWsDir,
-                                conversationId = convId,
-                                onOutputLine = onAgyLine
-                            ).let { acpCode ->
-                                if (acpCode == EngineExecutor.ACP_UNAVAILABLE) {
-                                    EngineExecutor.executeAgy(context, args, workingDir = validWsDir, conversationId = convId, onOutputLine = onAgyLine)
-                                } else acpCode
-                            }
-                        } else {
-                            EngineExecutor.executeAgy(context, args, workingDir = validWsDir, conversationId = convId, onOutputLine = onAgyLine)
+                        exitCode = EngineExecutor.executeAgyAcpTurn(
+                            context = context,
+                            prompt = currentPrompt,
+                            cliModelId = cliId.ifBlank { selectedModel.value.ifBlank { null } },
+                            thinkingEffort = thinkingBudget.value,
+                            agentMode = agentMode,
+                            agentName = selectedAgentName.ifBlank { null },
+                            skipPermissions = shouldSkipPermissions,
+                            sessionToResume = sessionToResume,
+                            workingDir = validWsDir,
+                            conversationId = convId,
+                            onPermissionRequest = { promptReq ->
+                                val latch = java.util.concurrent.CountDownLatch(1)
+                                permissionDecision = null
+                                permissionLatch = latch
+                                mutablePendingPermissionPrompt.value = promptReq
+                                latch.await(180_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                                mutablePendingPermissionPrompt.value = null
+                                permissionDecision
+                            },
+                            onQuestionRequest = { questionReq ->
+                                val latch = java.util.concurrent.CountDownLatch(1)
+                                questionAnswers = null
+                                questionLatch = latch
+                                mutablePendingQuestionPrompt.value = questionReq
+                                latch.await(300_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                                mutablePendingQuestionPrompt.value = null
+                                questionAnswers
+                            },
+                            onOutputLine = onAgyLine
+                        ).let { acpCode ->
+                            if (acpCode == EngineExecutor.ACP_UNAVAILABLE) {
+                                EngineExecutor.executeAgy(context, args, workingDir = validWsDir, conversationId = convId, onOutputLine = onAgyLine)
+                            } else acpCode
                         }
 
                         if (outputSb.isNotEmpty()) {

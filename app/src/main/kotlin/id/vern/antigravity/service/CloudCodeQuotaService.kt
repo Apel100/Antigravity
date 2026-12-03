@@ -346,7 +346,7 @@ object CloudCodeQuotaService {
         return ids
     }
 
-    private val EFFORT_TITLE_REGEX = Regex("\\s*\\((High|Medium|Low|XHigh|Max|Thinking|Default)\\)", RegexOption.IGNORE_CASE)
+    private val EFFORT_TITLE_REGEX = Regex("\\s*\\((High|Medium|Low|XHigh|X-High|Extra\\s*High|Max|Thinking|Default)\\)", RegexOption.IGNORE_CASE)
 
     private fun modelTitle(mObj: JSONObject?, key: String): String {
         val t = mObj?.optString("title")?.ifBlank { null }

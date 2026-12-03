@@ -90,11 +90,15 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import id.vern.antigravity.R
 import id.vern.antigravity.ui.components.AgentDetailsPanelContent
+import id.vern.antigravity.ui.components.ChangelogViewerDialog
 import id.vern.antigravity.ui.components.CodeEditor
 import id.vern.antigravity.ui.components.DiffViewer
 import id.vern.antigravity.ui.components.FileTree
+import id.vern.antigravity.ui.components.InteractivePermissionDialog
+import id.vern.antigravity.ui.components.InteractiveQuestionDialog
 import id.vern.antigravity.ui.components.ModelSelectorDialog
 import id.vern.antigravity.ui.components.TerminalView
+import id.vern.antigravity.ui.components.UsageLimitsDialog
 import id.vern.antigravity.util.ExternalFileOpener
 import id.vern.antigravity.viewmodel.AntigravityViewModel
 import java.io.File
@@ -123,6 +127,14 @@ fun WorkspaceScreen(
     val codeAssistTier by viewModel.codeAssistTier.collectAsStateWithLifecycle()
     val cliModels by viewModel.cliModels.collectAsStateWithLifecycle()
     val quotaErrorMessage by viewModel.quotaErrorMessage.collectAsStateWithLifecycle()
+    val knowledgeWorkLayout by viewModel.knowledgeWorkLayout.collectAsStateWithLifecycle()
+    val showUsageLimitsDialog by viewModel.showUsageLimitsDialog.collectAsStateWithLifecycle()
+    val showChangelogDialog by viewModel.showChangelogDialog.collectAsStateWithLifecycle()
+    val changelogText by viewModel.changelogText.collectAsStateWithLifecycle()
+    val isChangelogLoading by viewModel.isChangelogLoading.collectAsStateWithLifecycle()
+    val pendingPermissionPrompt by viewModel.pendingPermissionPrompt.collectAsStateWithLifecycle()
+    val pendingQuestionPrompt by viewModel.pendingQuestionPrompt.collectAsStateWithLifecycle()
+    val artifactComments by viewModel.artifactComments.collectAsStateWithLifecycle()
     var showModelDialog by remember { mutableStateOf(false) }
 
     var isRightPanelOpen by rememberSaveable { mutableStateOf(true) }
@@ -261,61 +273,63 @@ fun WorkspaceScreen(
                                 }
                             )
 
-                            WorkspaceRailItem(
-                                selected = !isSettingsSheetOpen && isRightPanelOpen && rightPanelTab == 1,
-                                icon = Icons.Default.Difference,
-                                label = stringResource(R.string.agent_tab_review),
-                                compact = isCompactHeight,
-                                showLabel = showRailLabels,
-                                railWidth = railBaseWidth,
-                                onClick = {
-                                    if (isRightPanelOpen && rightPanelTab == 1) {
-                                        isRightPanelOpen = false
-                                    } else {
-                                        rightPanelTab = 1
-                                        isRightPanelOpen = true
-                                    }
-                                }
-                            )
-
-                            WorkspaceRailItem(
-                                selected = !isSettingsSheetOpen && isRightPanelOpen && rightPanelTab == 2,
-                                icon = Icons.Default.Terminal,
-                                label = stringResource(R.string.nav_item_terminal),
-                                compact = isCompactHeight,
-                                showLabel = showRailLabels,
-                                railWidth = railBaseWidth,
-                                onClick = {
-                                    if (isRightPanelOpen && rightPanelTab == 2) {
-                                        isRightPanelOpen = false
-                                    } else {
-                                        rightPanelTab = 2
-                                        isRightPanelOpen = true
-                                    }
-                                }
-                            )
-
-                            WorkspaceRailItem(
-                                selected = !isSettingsSheetOpen && isRightPanelOpen && rightPanelTab == 3,
-                                icon = Icons.Default.Folder,
-                                label = stringResource(R.string.nav_item_files),
-                                compact = isCompactHeight,
-                                showLabel = showRailLabels,
-                                railWidth = railBaseWidth,
-                                onClick = {
-                                    val currentEditorTab = openTabs.find { it.id == activeTabId }
-                                    if (isRightPanelOpen && rightPanelTab == 3) {
-                                        if (currentEditorTab != null) {
-                                            viewModel.closeEditorTab(currentEditorTab.id)
-                                        } else {
+                            if (!knowledgeWorkLayout) {
+                                WorkspaceRailItem(
+                                    selected = !isSettingsSheetOpen && isRightPanelOpen && rightPanelTab == 1,
+                                    icon = Icons.Default.Difference,
+                                    label = stringResource(R.string.agent_tab_review),
+                                    compact = isCompactHeight,
+                                    showLabel = showRailLabels,
+                                    railWidth = railBaseWidth,
+                                    onClick = {
+                                        if (isRightPanelOpen && rightPanelTab == 1) {
                                             isRightPanelOpen = false
+                                        } else {
+                                            rightPanelTab = 1
+                                            isRightPanelOpen = true
                                         }
-                                    } else {
-                                        rightPanelTab = 3
-                                        isRightPanelOpen = true
                                     }
-                                }
-                            )
+                                )
+
+                                WorkspaceRailItem(
+                                    selected = !isSettingsSheetOpen && isRightPanelOpen && rightPanelTab == 2,
+                                    icon = Icons.Default.Terminal,
+                                    label = stringResource(R.string.nav_item_terminal),
+                                    compact = isCompactHeight,
+                                    showLabel = showRailLabels,
+                                    railWidth = railBaseWidth,
+                                    onClick = {
+                                        if (isRightPanelOpen && rightPanelTab == 2) {
+                                            isRightPanelOpen = false
+                                        } else {
+                                            rightPanelTab = 2
+                                            isRightPanelOpen = true
+                                        }
+                                    }
+                                )
+
+                                WorkspaceRailItem(
+                                    selected = !isSettingsSheetOpen && isRightPanelOpen && rightPanelTab == 3,
+                                    icon = Icons.Default.Folder,
+                                    label = stringResource(R.string.nav_item_files),
+                                    compact = isCompactHeight,
+                                    showLabel = showRailLabels,
+                                    railWidth = railBaseWidth,
+                                    onClick = {
+                                        val currentEditorTab = openTabs.find { it.id == activeTabId }
+                                        if (isRightPanelOpen && rightPanelTab == 3) {
+                                            if (currentEditorTab != null) {
+                                                viewModel.closeEditorTab(currentEditorTab.id)
+                                            } else {
+                                                isRightPanelOpen = false
+                                            }
+                                        } else {
+                                            rightPanelTab = 3
+                                            isRightPanelOpen = true
+                                        }
+                                    }
+                                )
+                            }
                         }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.18f))
@@ -624,6 +638,16 @@ fun WorkspaceScreen(
                                             },
                                             onToggleDiff = {
                                                 viewModel.setEditorTabDiffView(activeTab.id, true)
+                                            },
+                                            comments = artifactComments[activeTab.file.absolutePath].orEmpty(),
+                                            onAddComment = { lineNo, text ->
+                                                viewModel.addArtifactComment(activeTab.file.absolutePath, lineNo, text)
+                                            },
+                                            onRemoveComment = { cid ->
+                                                viewModel.removeArtifactComment(activeTab.file.absolutePath, cid)
+                                            },
+                                            onSubmitReview = {
+                                                viewModel.submitArtifactReview(context, activeTab.file.absolutePath)
                                             }
                                         )
                                     }
@@ -753,6 +777,38 @@ fun WorkspaceScreen(
                 showModelDialog = false
             },
             onDismissRequest = { showModelDialog = false }
+        )
+    }
+
+    if (showUsageLimitsDialog) {
+        UsageLimitsDialog(
+            userQuotaSummary = userQuotaSummary,
+            codeAssistTier = codeAssistTier,
+            onDismiss = { viewModel.dismissUsageLimitsDialog() }
+        )
+    }
+
+    if (showChangelogDialog) {
+        ChangelogViewerDialog(
+            changelogText = changelogText,
+            isLoading = isChangelogLoading,
+            onRefresh = { viewModel.openChangelogDialog(context, forceRefresh = true) },
+            onDismiss = { viewModel.dismissChangelogDialog() }
+        )
+    }
+
+    pendingPermissionPrompt?.let { prompt ->
+        InteractivePermissionDialog(
+            prompt = prompt,
+            onSelectOption = { optId -> viewModel.resolvePermissionPrompt(optId) }
+        )
+    }
+
+    pendingQuestionPrompt?.let { qPrompt ->
+        InteractiveQuestionDialog(
+            prompt = qPrompt,
+            onSubmit = { ans -> viewModel.resolveQuestionPrompt(ans) },
+            onDismiss = { viewModel.resolveQuestionPrompt(null) }
         )
     }
 }

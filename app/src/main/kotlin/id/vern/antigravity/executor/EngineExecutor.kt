@@ -2,6 +2,11 @@ package id.vern.antigravity.executor
 
 import android.content.Context
 import android.system.Os
+import id.vern.antigravity.data.AcpPermissionOption
+import id.vern.antigravity.data.InteractiveQuestionItem
+import id.vern.antigravity.data.PendingPermissionPrompt
+import id.vern.antigravity.data.PendingQuestionPrompt
+import id.vern.antigravity.data.QuestionOptionItem
 import id.vern.antigravity.install.BootstrapInstaller
 import id.vern.antigravity.oauth.OAuthManager
 import kotlinx.coroutines.Dispatchers
@@ -508,7 +513,8 @@ object EngineExecutor {
         val raw = requestedModelId.trim()
         if (raw.isEmpty()) return emptyList()
 
-        val effortLower = thinkingEffort?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "high"
+        val normalizedEffort = id.vern.antigravity.service.AgyModelsService.normalizeEffort(thinkingEffort)
+        val effortLower = (normalizedEffort ?: thinkingEffort)?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "high"
         val strippedTiered = raw
             .replace(Regex("[-_]tiered(?=[-_]|$)", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\s*\\([^)]*\\)", RegexOption.IGNORE_CASE), "")
@@ -516,7 +522,7 @@ object EngineExecutor {
             .lowercase()
             .replace(" ", "-")
         val baseWithoutEffort = strippedTiered.replace(
-            Regex("[-_](?:thinking|high|medium|low|xhigh|max)$", RegexOption.IGNORE_CASE),
+            Regex("[-_](?:thinking|x[-_]?high|extra[-_]?high|high|medium|low|max)$", RegexOption.IGNORE_CASE),
             ""
         )
 
@@ -566,9 +572,14 @@ object EngineExecutor {
         prompt: String,
         cliModelId: String? = null,
         thinkingEffort: String? = null,
+        agentMode: String? = null,
+        agentName: String? = null,
+        skipPermissions: Boolean = true,
         sessionToResume: String? = null,
         workingDir: File? = null,
         conversationId: String = DEFAULT_PROCESS_KEY,
+        onPermissionRequest: ((PendingPermissionPrompt) -> String?)? = null,
+        onQuestionRequest: ((PendingQuestionPrompt) -> Map<Int, String>?)? = null,
         onOutputLine: (String, Boolean) -> Unit
     ): Int = withContext(Dispatchers.IO) {
         healEnvironment(context)
@@ -639,8 +650,7 @@ object EngineExecutor {
                 "--library-path",
                 libraryPaths,
                 agyBin.absolutePath,
-                "acp",
-                "--dangerously-skip-permissions"
+                "acp"
             )
         } else {
             val shellBin = when {
@@ -651,9 +661,15 @@ object EngineExecutor {
             mutableListOf(
                 shellBin,
                 usrBinAgy.absolutePath,
-                "acp",
-                "--dangerously-skip-permissions"
+                "acp"
             )
+        }
+        if (skipPermissions) {
+            cmdList.add("--dangerously-skip-permissions")
+        }
+        if (!agentName.isNullOrBlank()) {
+            cmdList.add("--agent")
+            cmdList.add(agentName.trim())
         }
         if (workingDir != null && workingDir.exists() && workingDir.isDirectory) {
             cmdList.add("--add-dir")
@@ -799,6 +815,160 @@ object EngineExecutor {
                 writer.flush()
             }
 
+            fun sendRpcResult(reqId: Any, resultObj: JSONObject) {
+                val resp = JSONObject().apply {
+                    put("jsonrpc", "2.0")
+                    put("id", reqId)
+                    put("result", resultObj)
+                }
+                writer.write(resp.toString())
+                writer.newLine()
+                writer.flush()
+            }
+
+            fun sendRpcError(reqId: Any, code: Int, message: String) {
+                val resp = JSONObject().apply {
+                    put("jsonrpc", "2.0")
+                    put("id", reqId)
+                    put("error", JSONObject().apply {
+                        put("code", code)
+                        put("message", message)
+                    })
+                }
+                writer.write(resp.toString())
+                writer.newLine()
+                writer.flush()
+            }
+
+            fun handleServerRequest(reqId: Any, method: String, params: JSONObject) {
+                when {
+                    method == "session/request_permission" -> {
+                        val toolCall = params.optJSONObject("toolCall")
+                        val title = toolCall?.optString("title").orEmpty().ifBlank {
+                            params.optString("title", "Permission Required")
+                        }
+                        val rawInput = toolCall?.opt("rawInput")?.toString().orEmpty()
+                        val contentPreview = buildString {
+                            val contentArr = toolCall?.optJSONArray("content")
+                            if (contentArr != null) {
+                                for (i in 0 until contentArr.length()) {
+                                    val cObj = contentArr.optJSONObject(i) ?: continue
+                                    val diffText = cObj.optString("newText").ifBlank {
+                                        cObj.optJSONObject("content")?.optString("text").orEmpty()
+                                    }
+                                    if (diffText.isNotBlank()) {
+                                        if (isNotEmpty()) append("\n---\n")
+                                        append(diffText)
+                                    }
+                                }
+                            }
+                        }.ifBlank { null }
+
+                        val optsList = mutableListOf<AcpPermissionOption>()
+                        val optsArr = params.optJSONArray("options")
+                        if (optsArr != null) {
+                            for (i in 0 until optsArr.length()) {
+                                val o = optsArr.optJSONObject(i) ?: continue
+                                val optId = o.optString("optionId").trim()
+                                val optName = o.optString("name", optId).trim()
+                                val optKind = o.optString("kind").trim()
+                                if (optId.isNotEmpty()) {
+                                    optsList.add(AcpPermissionOption(optId, optName, optKind))
+                                }
+                            }
+                        }
+                        if (optsList.isEmpty()) {
+                            optsList.add(AcpPermissionOption("allow_once", "Allow Once", "allow_once"))
+                            optsList.add(AcpPermissionOption("reject_once", "Deny", "reject_once"))
+                        }
+
+                        val chosenOptionId = if (onPermissionRequest != null) {
+                            onPermissionRequest(
+                                PendingPermissionPrompt(
+                                    id = reqId.toString(),
+                                    title = title,
+                                    detail = rawInput,
+                                    diffPreview = contentPreview,
+                                    options = optsList
+                                )
+                            )
+                        } else {
+                            optsList.firstOrNull()?.optionId
+                        }
+
+                        val outcome = JSONObject()
+                        if (!chosenOptionId.isNullOrBlank()) {
+                            outcome.put("outcome", "selected")
+                            outcome.put("optionId", chosenOptionId)
+                        } else {
+                            outcome.put("outcome", "cancelled")
+                        }
+                        sendRpcResult(reqId, JSONObject().put("outcome", outcome))
+                    }
+                    method.contains("question", ignoreCase = true) || method == "elicitation/create" -> {
+                        val qItems = mutableListOf<InteractiveQuestionItem>()
+                        val qArr = params.optJSONArray("questions")
+                        if (qArr != null) {
+                            for (i in 0 until qArr.length()) {
+                                val qObj = qArr.optJSONObject(i) ?: continue
+                                val qText = qObj.optString("question").ifBlank { qObj.optString("prompt", "Question") }
+                                val isMulti = qObj.optBoolean("is_multi_select", qObj.optBoolean("isMultiSelect", false))
+                                val qOpts = mutableListOf<QuestionOptionItem>()
+                                val oArr = qObj.optJSONArray("options")
+                                if (oArr != null) {
+                                    for (j in 0 until oArr.length()) {
+                                        val oItem = oArr.opt(j)
+                                        when (oItem) {
+                                            is String -> qOpts.add(QuestionOptionItem(oItem))
+                                            is JSONObject -> qOpts.add(
+                                                QuestionOptionItem(
+                                                    label = oItem.optString("label").ifBlank { oItem.optString("value") },
+                                                    description = oItem.optString("description")
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                                qItems.add(InteractiveQuestionItem(qText, isMulti, qOpts))
+                            }
+                        }
+                        if (qItems.isEmpty()) {
+                            val msgText = params.optString("message").ifBlank { params.optString("prompt", "Please respond:") }
+                            qItems.add(InteractiveQuestionItem(msgText))
+                        }
+
+                        val answers = onQuestionRequest?.invoke(
+                            PendingQuestionPrompt(
+                                id = reqId.toString(),
+                                title = params.optString("title", "Agent Question"),
+                                questions = qItems
+                            )
+                        )
+                        val resultObj = JSONObject()
+                        if (answers != null) {
+                            val ansArr = JSONArray()
+                            qItems.forEachIndexed { idx, q ->
+                                ansArr.put(JSONObject().apply {
+                                    put("question", q.question)
+                                    put("answer", answers[idx].orEmpty())
+                                })
+                            }
+                            resultObj.put("action", "accept")
+                            resultObj.put("answers", ansArr)
+                            resultObj.put("content", JSONObject().apply {
+                                put("answer", answers[0].orEmpty())
+                            })
+                        } else {
+                            resultObj.put("action", "decline")
+                        }
+                        sendRpcResult(reqId, resultObj)
+                    }
+                    else -> {
+                        sendRpcError(reqId, -32601, "Unsupported client method: $method")
+                    }
+                }
+            }
+
             fun readUntilResponse(expectedId: Int): JSONObject? {
                 var line: String?
                 while (reader.readLine().also { line = it } != null) {
@@ -876,6 +1046,11 @@ object EngineExecutor {
                                 }
                             }
                         }
+                    } else if (msg.has("id") && method.isNotBlank()) {
+                        val reqId = msg.opt("id")
+                        if (reqId != null) {
+                            handleServerRequest(reqId, method, msg.optJSONObject("params") ?: JSONObject())
+                        }
                     } else if (msg.has("id") && msg.optInt("id", -1) == expectedId) {
                         return msg
                     }
@@ -929,9 +1104,30 @@ object EngineExecutor {
                 put("conversation_id", activeSessionId)
             }.toString(), false)
 
-            // 3. Select model if specified, resolving against ACP availableModels
+            // 3. Select model & mode if specified, resolving against ACP session capabilities
+            val sessionResult = sessionResp.optJSONObject("result")
+            if (!agentMode.isNullOrBlank()) {
+                val modesArr = sessionResult?.optJSONObject("modes")?.optJSONArray("availableModes")
+                if (modesArr != null) {
+                    var matchedModeId: String? = null
+                    for (i in 0 until modesArr.length()) {
+                        val mObj = modesArr.optJSONObject(i) ?: continue
+                        val mId = mObj.optString("id").ifBlank { mObj.optString("modeId") }.trim()
+                        if (mId.equals(agentMode, ignoreCase = true)) {
+                            matchedModeId = mId
+                            break
+                        }
+                    }
+                    if (matchedModeId != null) {
+                        sendRpc(nextId, "session/set_mode", JSONObject().apply {
+                            put("sessionId", activeSessionId)
+                            put("modeId", matchedModeId)
+                        })
+                        readUntilResponse(nextId++)
+                    }
+                }
+            }
             if (!cliModelId.isNullOrBlank()) {
-                val sessionResult = sessionResp.optJSONObject("result")
                 val candidates = resolveAcpModelCandidates(cliModelId, thinkingEffort, sessionResult)
                 for (candidate in candidates) {
                     sendRpc(nextId, "session/set_model", JSONObject().apply {
@@ -1130,6 +1326,8 @@ object EngineExecutor {
                 } catch (e: Exception) {}
             }
             try { certPem.setReadable(true, false) } catch (e: Exception) {}
+
+            id.vern.antigravity.browser.AndroidBridgeInstaller.install(context, binDir, filesDir)
 
             binDir.listFiles()?.forEach { binFile ->
                 if (!binFile.canExecute()) {

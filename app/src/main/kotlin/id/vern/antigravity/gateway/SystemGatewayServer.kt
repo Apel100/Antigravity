@@ -11,7 +11,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.widget.Toast
+import id.vern.antigravity.browser.WebViewBrowserManager
 import id.vern.antigravity.service.WakeLockHolder
+import id.vern.antigravity.viewmodel.AntigravityViewModel
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -179,12 +181,74 @@ class SystemGatewayServer(
                 result.put("sdk", Build.VERSION.SDK_INT)
                 result.put("model", Build.MODEL)
             }
+            "browser/navigate" -> return safeBrowserCall {
+                val url = json.optString("url")
+                val timeoutMs = json.optLong("timeoutMs", 20_000L).coerceIn(2_000L, 60_000L)
+                val allowlist = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(AntigravityViewModel.KEY_BROWSER_ALLOWLIST, "")
+                    .orEmpty()
+                WebViewBrowserManager.navigate(context, url, timeoutMs, allowlist)
+            }
+            "browser/content" -> return safeBrowserCall {
+                val includeHtml = json.optBoolean("includeHtml", false)
+                val maxChars = json.optInt("maxChars", 25_000).coerceIn(500, 120_000)
+                WebViewBrowserManager.getContent(context, includeHtml, maxChars)
+            }
+            "browser/click" -> return safeBrowserCall {
+                WebViewBrowserManager.click(context, json.optString("selector"))
+            }
+            "browser/type" -> return safeBrowserCall {
+                WebViewBrowserManager.type(
+                    context = context,
+                    selector = json.optString("selector"),
+                    text = json.optString("text"),
+                    submit = json.optBoolean("submit", false)
+                )
+            }
+            "browser/scroll" -> return safeBrowserCall {
+                WebViewBrowserManager.scroll(
+                    context = context,
+                    deltaY = json.optInt("deltaY", 600),
+                    toTop = json.optBoolean("toTop", false),
+                    toBottom = json.optBoolean("toBottom", false)
+                )
+            }
+            "browser/eval" -> return safeBrowserCall {
+                val policy = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(AntigravityViewModel.KEY_BROWSER_JS_POLICY, "Request Review")
+                    ?: "Request Review"
+                WebViewBrowserManager.evalJs(context, json.optString("script"), policy)
+            }
+            "browser/screenshot" -> return safeBrowserCall {
+                val path = json.optString("path").ifBlank { null }
+                WebViewBrowserManager.screenshot(context, path)
+            }
+            "browser/back" -> return safeBrowserCall {
+                WebViewBrowserManager.back(context)
+            }
+            "browser/forward" -> return safeBrowserCall {
+                WebViewBrowserManager.forward(context)
+            }
+            "browser/reload" -> return safeBrowserCall {
+                WebViewBrowserManager.reload(context)
+            }
+            "browser/status" -> return safeBrowserCall {
+                WebViewBrowserManager.status(context)
+            }
             else -> {
                 result.put("status", "running")
                 result.put("gateway", "Antigravity Jetpack Gateway")
             }
         }
         return result
+    }
+
+    private inline fun safeBrowserCall(block: () -> JSONObject): JSONObject {
+        return try {
+            block()
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Browser action failed")
+        }
     }
 }
 

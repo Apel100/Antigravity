@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -75,7 +77,7 @@ import id.vern.antigravity.service.CliModel
 import id.vern.antigravity.ui.theme.AntigravityBlue
 import id.vern.antigravity.ui.theme.AntigravityGreen
 
-val ThinkingEfforts = listOf("Low", "Medium", "High")
+val ThinkingEfforts = listOf("Low", "Medium", "High", "XHigh")
 
 data class DisplayAiModel(
     val id: String,
@@ -99,6 +101,7 @@ data class DisplayAiModel(
             effortCliIds.entries.firstOrNull { it.key.equals(effort, ignoreCase = true) }?.let { return it.value }
         }
         return cliId
+            ?: effortCliIds.entries.firstOrNull { it.key.equals("High", ignoreCase = true) }?.value
             ?: effortCliIds.entries.firstOrNull { it.key.equals("Medium", ignoreCase = true) }?.value
             ?: effortCliIds.values.firstOrNull()
     }
@@ -113,6 +116,19 @@ fun List<CliModel>.toDisplayAiModels(): List<DisplayAiModel> {
         val effortCliIds = variants.filter { it.effort.isNotEmpty() }
             .associate { it.effort to it.cliId }
         val provider = first.provider.ifBlank { AgyModelsService.providerForDisplayName(first.displayName) }
+        val backendEfforts = AgyModelsService.EFFORT_LEVELS.filter { it in effortCliIds }
+        val resolvedEfforts = when {
+            backendEfforts.isNotEmpty() -> {
+                if ("High" in backendEfforts && "XHigh" !in backendEfforts && "Max" !in backendEfforts) {
+                    backendEfforts + "XHigh"
+                } else {
+                    backendEfforts
+                }
+            }
+            first.displayName.contains("Orchestrator", ignoreCase = true) ||
+                first.cliId.contains("orchestrator", ignoreCase = true) -> ThinkingEfforts
+            else -> emptyList()
+        }
         DisplayAiModel(
             id = first.displayName,
             name = first.displayName,
@@ -127,11 +143,7 @@ fun List<CliModel>.toDisplayAiModels(): List<DisplayAiModel> {
             },
             cliId = bare?.cliId,
             effortCliIds = effortCliIds,
-            efforts = AgyModelsService.EFFORT_LEVELS.filter { it in effortCliIds }.ifEmpty {
-                if (first.displayName.contains("Orchestrator", ignoreCase = true) ||
-                    first.cliId.contains("orchestrator", ignoreCase = true)
-                ) ThinkingEfforts else emptyList()
-            }
+            efforts = resolvedEfforts
         )
     }
 }
@@ -196,7 +208,7 @@ internal fun getModelQuotaPercentage(
     return Pair(null, null)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ModelSelectorDialog(
     selectedModel: String,
@@ -433,15 +445,16 @@ fun ModelSelectorDialog(
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
                                     Spacer(modifier = Modifier.height(8.dp))
 
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
+                                    FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Text(
                                             text = stringResource(R.string.model_selector_reasoning),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.align(Alignment.CenterVertically)
                                         )
                                         model.efforts.forEach { effort ->
                                             val isEffortSelected = selectedThinking.equals(effort, ignoreCase = true)

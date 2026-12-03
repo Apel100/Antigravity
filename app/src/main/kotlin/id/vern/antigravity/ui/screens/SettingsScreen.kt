@@ -66,7 +66,10 @@ import id.vern.antigravity.oauth.OAuthManager
 import id.vern.antigravity.service.AgyModelsService
 import id.vern.antigravity.service.RuleItem
 import id.vern.antigravity.service.McpServerItem
+import id.vern.antigravity.ui.components.CustomAgentsDialog
+import id.vern.antigravity.ui.components.HooksManagementDialog
 import id.vern.antigravity.ui.components.InstallationProgressDialog
+import id.vern.antigravity.ui.components.ProjectOverridesDialog
 import id.vern.antigravity.ui.components.getModelQuotaPercentage
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -966,10 +969,20 @@ fun GeneralSettingsPage(
     val notifyOnCompletion by viewModel.notifyOnCompletion.collectAsStateWithLifecycle()
     val securityPreset by viewModel.securityPreset.collectAsStateWithLifecycle()
     val planReviewPolicy by viewModel.planReviewPolicy.collectAsStateWithLifecycle()
+    val browserJsPolicy by viewModel.browserJsPolicy.collectAsStateWithLifecycle()
+    val browserAllowlist by viewModel.browserAllowlist.collectAsStateWithLifecycle()
+    val activeAgent by viewModel.activeAgent.collectAsStateWithLifecycle()
+    val customAgents by viewModel.customAgents.collectAsStateWithLifecycle()
+    val workspacePath by viewModel.workspacePath.collectAsStateWithLifecycle()
+    val projectOverrides by viewModel.projectOverrides.collectAsStateWithLifecycle()
     val permissionState by viewModel.permissionState.collectAsStateWithLifecycle()
 
     var showSecurityMenu by remember { mutableStateOf(false) }
     var showPlanReviewMenu by remember { mutableStateOf(false) }
+    var showBrowserJsMenu by remember { mutableStateOf(false) }
+    var showAgentMenu by remember { mutableStateOf(false) }
+    var showProjectOverridesDialog by remember { mutableStateOf(false) }
+    var allowlistDraft by remember(browserAllowlist) { mutableStateOf(browserAllowlist) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshPermissions(context)
@@ -1228,6 +1241,99 @@ fun GeneralSettingsPage(
                                     }
                                 }
                             }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = "Active Agent (--agent)",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Select a default or custom agent profile for new turns.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Box {
+                                    OutlinedButton(
+                                        onClick = { showAgentMenu = true },
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(activeAgent.ifBlank { "Default" }, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    }
+                                    DropdownMenu(
+                                        expanded = showAgentMenu,
+                                        onDismissRequest = { showAgentMenu = false },
+                                        shape = RoundedCornerShape(16.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Default", fontSize = 13.sp) },
+                                            onClick = {
+                                                viewModel.setActiveAgent(context, "")
+                                                showAgentMenu = false
+                                            }
+                                        )
+                                        customAgents.forEach { agent ->
+                                            DropdownMenuItem(
+                                                text = { Text(agent.name, fontSize = 13.sp) },
+                                                onClick = {
+                                                    viewModel.setActiveAgent(context, agent.name)
+                                                    showAgentMenu = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (workspacePath.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        SettingsSectionTitle(title = "Project Overrides")
+                        SettingsCard {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp)
+                            ) {
+                                val activeOv = projectOverrides[workspacePath]
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = File(workspacePath).name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = if (activeOv == null) "Inheriting global settings"
+                                        else "Custom preset: ${activeOv.securityPreset.ifBlank { "Global" }}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { showProjectOverridesDialog = true },
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    Text("Configure", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
                         }
                     }
 
@@ -1267,11 +1373,108 @@ fun GeneralSettingsPage(
                                     Text(stringResource(R.string.common_btn_open), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = "Browser JS Policy",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Control JavaScript execution in the built-in Android WebView browser.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Box {
+                                    OutlinedButton(
+                                        onClick = { showBrowserJsMenu = true },
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(browserJsPolicy, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    }
+                                    DropdownMenu(
+                                        expanded = showBrowserJsMenu,
+                                        onDismissRequest = { showBrowserJsMenu = false },
+                                        shape = RoundedCornerShape(16.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                    ) {
+                                        listOf("Always Allow", "Request Review", "Disabled").forEach { opt ->
+                                            DropdownMenuItem(
+                                                text = { Text(opt, fontSize = 13.sp) },
+                                                onClick = {
+                                                    viewModel.setBrowserJsPolicy(context, opt)
+                                                    showBrowserJsMenu = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            Text(
+                                text = "Browser Domain Allowlist",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Comma-separated domains (leave blank to allow all domains).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedTextField(
+                                    value = allowlistDraft,
+                                    onValueChange = { allowlistDraft = it },
+                                    placeholder = { Text("github.com, developer.android.com", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.setBrowserAllowlist(context, allowlistDraft.trim())
+                                        Toast.makeText(context, "Allowlist saved", Toast.LENGTH_SHORT).show()
+                                    },
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text("Save", fontSize = 12.sp)
+                                }
+                            }
                         }
                     }
 
                     Spacer(modifier = Modifier.height(30.dp))
                 }
+            }
+
+            if (showProjectOverridesDialog && workspacePath.isNotBlank()) {
+                ProjectOverridesDialog(
+                    projectPath = workspacePath,
+                    current = projectOverrides[workspacePath],
+                    onSave = { ov -> viewModel.setProjectOverride(context, ov) },
+                    onDismiss = { showProjectOverridesDialog = false }
+                )
             }
         }
 
@@ -2119,10 +2322,16 @@ fun CustomizationsSettingsPage(
     var showSkillsDialog by remember { mutableStateOf(false) }
     var showRulesDialog by remember { mutableStateOf(false) }
     var showPluginsDialog by remember { mutableStateOf(false) }
+    var showAgentsDialog by remember { mutableStateOf(false) }
+    var showHooksDialog by remember { mutableStateOf(false) }
 
     val installedSkills by viewModel.installedSkills.collectAsStateWithLifecycle()
     val installedPlugins by viewModel.installedPlugins.collectAsStateWithLifecycle()
     val installedRulesList by viewModel.installedRulesList.collectAsStateWithLifecycle()
+    val customAgents by viewModel.customAgents.collectAsStateWithLifecycle()
+    val activeAgent by viewModel.activeAgent.collectAsStateWithLifecycle()
+    val hooks by viewModel.hooks.collectAsStateWithLifecycle()
+    val hooksRawJson by viewModel.hooksRawJson.collectAsStateWithLifecycle()
     val mcpServers by viewModel.mcpServers.collectAsStateWithLifecycle()
     val tokenStats by viewModel.tokenUsageStats.collectAsStateWithLifecycle()
 
@@ -2131,6 +2340,8 @@ fun CustomizationsSettingsPage(
         viewModel.refreshSkills(context)
         viewModel.refreshPlugins(context)
         viewModel.refreshMcpServers(context)
+        viewModel.refreshCustomAgents(context)
+        viewModel.refreshHooks(context)
     }
 
     Column(
@@ -2273,6 +2484,68 @@ fun CustomizationsSettingsPage(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = "${installedPlugins.size}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.15f))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showAgentsDialog = true }
+                            .padding(horizontal = 14.dp, vertical = 14.dp)
+                    ) {
+                        Text(
+                            text = "Agents",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "${customAgents.size}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.15f))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showHooksDialog = true }
+                            .padding(horizontal = 14.dp, vertical = 14.dp)
+                    ) {
+                        Text(
+                            text = "Hooks (hooks.json)",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "${hooks.size}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -2530,6 +2803,36 @@ fun CustomizationsSettingsPage(
                 onDismiss = { showRawMcpConfigDialog = false }
             )
         }
+    }
+
+    if (showAgentsDialog) {
+        CustomAgentsDialog(
+            agents = customAgents,
+            activeAgent = activeAgent,
+            onSelectActiveAgent = { name -> viewModel.setActiveAgent(context, name) },
+            onCreateAgent = { name, desc, body ->
+                viewModel.saveCustomAgent(context, name, desc, body) { ok ->
+                    Toast.makeText(context, if (ok) "Agent saved" else "Failed saving agent", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDeleteAgent = { name -> viewModel.deleteCustomAgent(context, name) },
+            onDismiss = { showAgentsDialog = false }
+        )
+    }
+
+    if (showHooksDialog) {
+        HooksManagementDialog(
+            hooks = hooks,
+            rawJson = hooksRawJson,
+            onToggleHook = { name, en -> viewModel.toggleHookEnabled(context, name, en) },
+            onDeleteHook = { name -> viewModel.deleteHook(context, name) },
+            onSaveRawJson = { raw ->
+                viewModel.saveRawHooks(context, raw) { ok ->
+                    Toast.makeText(context, if (ok) "hooks.json saved" else "Invalid JSON", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismiss = { showHooksDialog = false }
+        )
     }
 
     if (showSkillsDialog) {
@@ -2896,7 +3199,9 @@ fun AddMcpServerDialog(
     var transportType by remember { mutableIntStateOf(0) }
     var command by remember { mutableStateOf("") }
     var argsText by remember { mutableStateOf("") }
+    var envText by remember { mutableStateOf("") }
     var urlText by remember { mutableStateOf("") }
+    var headersText by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2969,6 +3274,16 @@ fun AddMcpServerDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = envText,
+                        onValueChange = { envText = it },
+                        label = { Text("Environment variables (optional)") },
+                        placeholder = { Text("KEY=VALUE (one per line)") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 } else {
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
@@ -2977,6 +3292,16 @@ fun AddMcpServerDialog(
                         label = { Text(stringResource(R.string.settings_mcp_url_label)) },
                         placeholder = { Text(stringResource(R.string.settings_mcp_url_hint)) },
                         singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = headersText,
+                        onValueChange = { headersText = it },
+                        label = { Text("HTTP headers (optional)") },
+                        placeholder = { Text("Authorization: Bearer TOKEN (one per line)") },
+                        minLines = 2,
+                        maxLines = 4,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -2988,10 +3313,24 @@ fun AddMcpServerDialog(
                     if (serverName.isNotBlank()) {
                         val isRemote = transportType == 1
                         val argsList = if (argsText.isNotBlank()) argsText.trim().split(Regex("\\s+")) else emptyList()
+                        val envMap = envText.lines()
+                            .mapNotNull { line ->
+                                val idx = line.indexOf('=')
+                                if (idx > 0) line.substring(0, idx).trim() to line.substring(idx + 1).trim() else null
+                            }
+                            .toMap()
+                        val headersMap = headersText.lines()
+                            .mapNotNull { line ->
+                                val idx = line.indexOf(':')
+                                if (idx > 0) line.substring(0, idx).trim() to line.substring(idx + 1).trim() else null
+                            }
+                            .toMap()
                         val item = McpServerItem(
                             name = serverName.trim(),
                             command = command.trim(),
                             args = argsList,
+                            env = envMap,
+                            headers = headersMap,
                             url = urlText.trim(),
                             isRemote = isRemote
                         )
@@ -3072,6 +3411,7 @@ fun AppearanceSettingsPage(
     val customFg by viewModel.customThemeFg.collectAsStateWithLifecycle()
     val customAccent by viewModel.customThemeAccent.collectAsStateWithLifecycle()
     val verboseThinking by viewModel.verboseThinking.collectAsStateWithLifecycle()
+    val knowledgeWorkLayout by viewModel.knowledgeWorkLayout.collectAsStateWithLifecycle()
 
     var presetDropdownExpanded by remember { mutableStateOf(false) }
     var colorPickerTarget by remember { mutableStateOf<String?>(null) }
@@ -3313,6 +3653,60 @@ fun AppearanceSettingsPage(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(displayAccent, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = accentColorParsed, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            SettingsSectionTitle(title = "Workspace Layout")
+            SettingsCard {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = "Interface Mode",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Knowledge Work hides code diffs, file trees, and terminals for cleaner writing and research.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(2.dp)
+                    ) {
+                        listOf(
+                            Pair(false, "Developer"),
+                            Pair(true, "Knowledge Work")
+                        ).forEach { (isKnowledge, label) ->
+                            val selected = knowledgeWorkLayout == isKnowledge
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { viewModel.setKnowledgeWorkLayout(context, isKnowledge) }
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
@@ -3955,7 +4349,15 @@ fun DeveloperSettingsPage(
     val context = LocalContext.current
     val engineStatus by viewModel.engineStatus.collectAsStateWithLifecycle()
     val logs by viewModel.executionLogs.collectAsStateWithLifecycle()
+    val remoteControlStatus by viewModel.remoteControlStatus.collectAsStateWithLifecycle()
+    val isRemoteControlBusy by viewModel.isRemoteControlBusy.collectAsStateWithLifecycle()
     val scrollState = rememberScrollState()
+
+    LaunchedEffect(Unit) {
+        if (remoteControlStatus == null) {
+            viewModel.refreshRemoteControlStatus(context)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -4195,6 +4597,94 @@ fun DeveloperSettingsPage(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = { viewModel.openChangelogDialog(context) },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Release Notes (agy changelog)",
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            SettingsSectionTitle(title = "Remote Control")
+            SettingsCard {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Remote Control Daemon",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = remoteControlStatus ?: "Checking `agy remote-control status`...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (isRemoteControlBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = AntigravityBlue
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.startRemoteControl(context) },
+                            enabled = !isRemoteControlBusy,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Start", fontSize = 12.sp, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.stopRemoteControl(context) },
+                            enabled = !isRemoteControlBusy,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Stop", fontSize = 12.sp, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.refreshRemoteControlStatus(context) },
+                            enabled = !isRemoteControlBusy,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Status", fontSize = 12.sp, maxLines = 1)
                         }
                     }
                 }

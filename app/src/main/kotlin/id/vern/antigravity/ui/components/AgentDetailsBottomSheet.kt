@@ -33,6 +33,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,21 +51,30 @@ import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CallSplit
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Difference
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,8 +84,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -219,12 +233,25 @@ fun AgentDetailsPanelContent(
     val runningTasks by viewModel.runningTasks.collectAsStateWithLifecycle()
     val runningSubagents by viewModel.runningSubagents.collectAsStateWithLifecycle()
     val daemonTasks by viewModel.daemonTasks.collectAsStateWithLifecycle()
+    val knowledgeWorkLayout by viewModel.knowledgeWorkLayout.collectAsStateWithLifecycle()
+    val swarmMembers by viewModel.swarmMembers.collectAsStateWithLifecycle()
+    val artifactComments by viewModel.artifactComments.collectAsStateWithLifecycle()
+    val gitCurrentBranch by viewModel.gitCurrentBranch.collectAsStateWithLifecycle()
+    val gitBranches by viewModel.gitBranches.collectAsStateWithLifecycle()
+    val gitWorktrees by viewModel.gitWorktrees.collectAsStateWithLifecycle()
     val context = LocalContext.current
+
+    var showCreateTaskDialog by remember { mutableStateOf(false) }
+    var showGitBranchDialog by remember { mutableStateOf(false) }
+    var showGitCommitDialog by remember { mutableStateOf(false) }
+    var expandedSwarm by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         viewModel.loadDaemonTasks(context)
         viewModel.refreshConversationArtifacts(context)
+        viewModel.refreshSwarmState(context)
+        viewModel.refreshGitBranches(context, workspacePath)
     }
 
     LaunchedEffect(selectedTab) {
@@ -306,6 +333,8 @@ fun AgentDetailsPanelContent(
             skillsList = currentSkills
 
             viewModel.refreshConversationArtifacts(context)
+            viewModel.refreshSwarmState(context)
+            viewModel.refreshGitBranches(context, workspacePath)
         }
     }
 
@@ -316,6 +345,12 @@ fun AgentDetailsPanelContent(
     BackHandler(enabled = activeEditorTab != null && selectedTab == 3) {
         if (activeEditorTab != null) {
             viewModel.closeEditorTab(activeEditorTab.id)
+        }
+    }
+
+    LaunchedEffect(knowledgeWorkLayout, selectedTab) {
+        if (knowledgeWorkLayout && selectedTab != 0) {
+            onSelectTab(0)
         }
     }
 
@@ -370,30 +405,32 @@ fun AgentDetailsPanelContent(
                             buttonSize = pillBtnSize,
                             onClick = { onSelectTab(0) }
                         )
-                        Spacer(modifier = Modifier.width(pillGap))
-                        TabPillButton(
-                            selected = selectedTab == 1,
-                            icon = Icons.Default.Difference,
-                            contentDescription = stringResource(R.string.agent_tab_review),
-                            buttonSize = pillBtnSize,
-                            onClick = { onSelectTab(1) }
-                        )
-                        Spacer(modifier = Modifier.width(pillGap))
-                        TabPillButton(
-                            selected = selectedTab == 2,
-                            icon = Icons.Default.Terminal,
-                            contentDescription = stringResource(R.string.agent_tab_terminals),
-                            buttonSize = pillBtnSize,
-                            onClick = { onSelectTab(2) }
-                        )
-                        Spacer(modifier = Modifier.width(pillGap))
-                        TabPillButton(
-                            selected = selectedTab == 3,
-                            icon = Icons.Default.Folder,
-                            contentDescription = stringResource(R.string.agent_tab_files),
-                            buttonSize = pillBtnSize,
-                            onClick = { onSelectTab(3) }
-                        )
+                        if (!knowledgeWorkLayout) {
+                            Spacer(modifier = Modifier.width(pillGap))
+                            TabPillButton(
+                                selected = selectedTab == 1,
+                                icon = Icons.Default.Difference,
+                                contentDescription = stringResource(R.string.agent_tab_review),
+                                buttonSize = pillBtnSize,
+                                onClick = { onSelectTab(1) }
+                            )
+                            Spacer(modifier = Modifier.width(pillGap))
+                            TabPillButton(
+                                selected = selectedTab == 2,
+                                icon = Icons.Default.Terminal,
+                                contentDescription = stringResource(R.string.agent_tab_terminals),
+                                buttonSize = pillBtnSize,
+                                onClick = { onSelectTab(2) }
+                            )
+                            Spacer(modifier = Modifier.width(pillGap))
+                            TabPillButton(
+                                selected = selectedTab == 3,
+                                icon = Icons.Default.Folder,
+                                contentDescription = stringResource(R.string.agent_tab_files),
+                                buttonSize = pillBtnSize,
+                                onClick = { onSelectTab(3) }
+                            )
+                        }
                     }
                 }
 
@@ -433,6 +470,73 @@ fun AgentDetailsPanelContent(
                             .fillMaxSize()
                             .padding(bottom = 16.dp)
                     ) {
+                        item {
+                            val totalChars = chatMessages.sumOf { it.content.length + (it.thinking?.length ?: 0) }
+                            val estTokens = (totalChars / 4).coerceAtLeast(0)
+                            val contextLimit = 1_000_000
+                            val pct = (estTokens.toFloat() / contextLimit.toFloat()).coerceIn(0f, 1f)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Context Window", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                        Text("~${estTokens / 1000}k / 1M tokens", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Spacer(modifier = Modifier.height(5.dp))
+                                    LinearProgressIndicator(
+                                        progress = { pct },
+                                        color = if (pct > 0.8f) AntigravityRed else AntigravityBlue,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                    )
+                                }
+                            }
+                        }
+
+                        if (swarmMembers.isNotEmpty()) {
+                            item {
+                                AccordionHeader(
+                                    title = "Swarm Board",
+                                    count = swarmMembers.size,
+                                    isExpanded = expandedSwarm,
+                                    onToggle = { expandedSwarm = !expandedSwarm }
+                                )
+                            }
+                            if (expandedSwarm) {
+                                items(swarmMembers) { member ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 24.dp, vertical = 5.dp)
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (member.status.equals("working", true)) AntigravityGreen else AntigravityBlue,
+                                            modifier = Modifier.size(8.dp)
+                                        ) {}
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(member.name, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                        if (member.model.isNotBlank()) {
+                                            Text(member.model, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                        }
+                                        Text(member.status, style = MaterialTheme.typography.labelSmall, color = AntigravityBlue)
+                                    }
+                                }
+                            }
+                        }
+
                         item {
                             AccordionHeader(
                                 title = stringResource(R.string.agent_details_subagents),
@@ -764,6 +868,25 @@ fun AgentDetailsPanelContent(
                             )
                         }
                         if (expandedTasks) {
+                            item {
+                                Row(
+                                    horizontalArrangement = Arrangement.End,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { showCreateTaskDialog = true },
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Schedule Task", fontSize = 11.5.sp)
+                                    }
+                                }
+                            }
                             if (totalTasksCount == 0) {
                                 item {
                                     Text(
@@ -886,6 +1009,35 @@ fun AgentDetailsPanelContent(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (dtask.enabled) AntigravityGreen else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                                         )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        IconButton(
+                                            onClick = { viewModel.runScheduledTaskAction(context, "run-now", dtask.id) },
+                                            modifier = Modifier.size(26.dp)
+                                        ) {
+                                            Icon(Icons.Default.PlayArrow, contentDescription = "Run now", modifier = Modifier.size(15.dp), tint = AntigravityBlue)
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                viewModel.runScheduledTaskAction(
+                                                    context,
+                                                    if (dtask.enabled) "pause" else "resume",
+                                                    dtask.id
+                                                )
+                                            },
+                                            modifier = Modifier.size(26.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (dtask.enabled) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                contentDescription = if (dtask.enabled) "Pause" else "Resume",
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { viewModel.runScheduledTaskAction(context, "remove", dtask.id) },
+                                            modifier = Modifier.size(26.dp)
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(15.dp), tint = AntigravityRed)
+                                        }
                                     }
                                 }
                             }
@@ -1083,6 +1235,75 @@ fun AgentDetailsPanelContent(
                                         )
                                     }
                                 }
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = if (isDockedPanel) 12.dp else 16.dp, vertical = 4.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showGitBranchDialog = true }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                ) {
+                                    Icon(Icons.Default.CallSplit, contentDescription = null, modifier = Modifier.size(13.dp), tint = AntigravityBlue)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = gitCurrentBranch.ifBlank { "Branches" },
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { showGitCommitDialog = true },
+                                enabled = filesChanged.isNotEmpty(),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(13.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Commit", fontSize = 11.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.runGitBranchAction(context, "git pull") { _, msg ->
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(13.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Pull", fontSize = 11.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.runGitBranchAction(context, "git push") { _, msg ->
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(13.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Push", fontSize = 11.sp)
                             }
                         }
 
@@ -1533,6 +1754,16 @@ fun AgentDetailsPanelContent(
                                 onToggleDiff = {
                                     viewModel.setEditorTabDiffView(currentTab.id, true)
                                 },
+                                comments = artifactComments[currentTab.file.absolutePath].orEmpty(),
+                                onAddComment = { lineNo, text ->
+                                    viewModel.addArtifactComment(currentTab.file.absolutePath, lineNo, text)
+                                },
+                                onRemoveComment = { cid ->
+                                    viewModel.removeArtifactComment(currentTab.file.absolutePath, cid)
+                                },
+                                onSubmitReview = {
+                                    viewModel.submitArtifactReview(context, currentTab.file.absolutePath)
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -1575,6 +1806,172 @@ fun AgentDetailsPanelContent(
                 }
             },
             confirmButton = {}
+        )
+    }
+
+    if (showCreateTaskDialog) {
+        CreateScheduledTaskDialog(
+            onConfirm = { name, actionText, isAiPrompt, triggerType, triggerValue, wakeApp ->
+                showCreateTaskDialog = false
+                viewModel.addScheduledTask(context, name, actionText, isAiPrompt, triggerType, triggerValue, wakeApp) { ok, msg ->
+                    Toast.makeText(context, if (ok) "Task scheduled" else msg, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismiss = { showCreateTaskDialog = false }
+        )
+    }
+
+    if (showGitBranchDialog) {
+        var newBranchName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showGitBranchDialog = false },
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                DialogBlurEffect()
+                Text("Git Branches & Worktrees", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newBranchName,
+                        onValueChange = { newBranchName = it },
+                        label = { Text("New branch name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                if (newBranchName.isNotBlank()) {
+                                    val clean = newBranchName.trim().replace(" ", "-")
+                                    viewModel.runGitBranchAction(context, "git checkout -b '$clean'") { _, msg ->
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                    showGitBranchDialog = false
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Create Branch", fontSize = 11.5.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (newBranchName.isNotBlank() && !workspacePath.isNullOrBlank()) {
+                                    val clean = newBranchName.trim().replace(" ", "-")
+                                    val wtPath = "${workspacePath}_$clean"
+                                    viewModel.runGitBranchAction(context, "git worktree add '$wtPath' -b '$clean'") { _, msg ->
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                    showGitBranchDialog = false
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("New Worktree", fontSize = 11.5.sp)
+                        }
+                    }
+                    if (gitBranches.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text("Switch Branch", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        gitBranches.forEach { b ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        viewModel.runGitBranchAction(context, "git checkout '$b'") { _, msg ->
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }
+                                        showGitBranchDialog = false
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = b,
+                                    fontWeight = if (b == gitCurrentBranch) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (b == gitCurrentBranch) AntigravityBlue else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (b == gitCurrentBranch) {
+                                    Icon(Icons.Default.Check, contentDescription = null, tint = AntigravityBlue, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                    if (gitWorktrees.size > 1) {
+                        HorizontalDivider()
+                        Text("Worktrees", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        gitWorktrees.forEach { wt ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        viewModel.setWorkspacePath(context, wt)
+                                        showGitBranchDialog = false
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(wt, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showGitBranchDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showGitCommitDialog) {
+        var commitMsg by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showGitCommitDialog = false },
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                DialogBlurEffect()
+                Text("Commit Changes", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                OutlinedTextField(
+                    value = commitMsg,
+                    onValueChange = { commitMsg = it },
+                    label = { Text("Commit message") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (commitMsg.isNotBlank()) {
+                            val escaped = commitMsg.trim().replace("'", "'\\''")
+                            viewModel.runGitBranchAction(context, "git add -A && git commit -m '$escaped'") { _, msg ->
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                            showGitCommitDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue)
+                ) {
+                    Text("Commit", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGitCommitDialog = false }) { Text("Cancel") }
+            }
         )
     }
 }

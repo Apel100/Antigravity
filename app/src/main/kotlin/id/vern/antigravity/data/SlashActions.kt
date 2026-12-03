@@ -15,13 +15,19 @@ val SYSTEM_SLASH_COMMANDS: List<SlashAction> = listOf(
     SlashAction("goal", "Run long-running task until completion", "System"),
     SlashAction("schedule", "Schedule a one-shot timer or recurring background task", "System"),
     SlashAction("browser", "Web browsing, searching, or interacting with web applications", "System"),
-    SlashAction("grill-me", "Interactive interview to align on plan and design decisions", "System"),
-    SlashAction("teamwork-preview", "Coordinate autonomous subagents working together in parallel", "System"),
-    SlashAction("learn", "Persist current guidelines, corrections, or setup for future tasks", "System"),
+    SlashAction("plan", "Design a structured step-by-step plan before implementation", "System"),
     SlashAction("deep-plan", "Deep thinking, strategic planning, and rigorous verification", "System"),
+    SlashAction("boost", "Deep thinking, strategic planning, and multi-perspective verification", "System"),
+    SlashAction("swarm", "Coordinate multiple agents on a shared message board", "System"),
+    SlashAction("teamwork-preview", "Coordinate autonomous subagents working together in parallel", "System"),
+    SlashAction("grill-me", "Interactive interview to align on plan and design decisions", "System"),
+    SlashAction("learn", "Persist current guidelines, corrections, or setup for future tasks", "System"),
     SlashAction("code-review", "Deep review of local changes, branch, or specific files", "System"),
+    SlashAction("compact", "Compact and summarize conversation context to free context window", "System"),
+    SlashAction("usage", "View account quota and usage limits", "System"),
+    SlashAction("changelog", "View Antigravity CLI release notes and changelog", "System"),
     SlashAction("clear", "Clear chat conversation history", "System"),
-    SlashAction("help", "Show help and guidance", "System"),
+    SlashAction("help", "Show available commands and shortcuts", "System"),
 )
 
 object SlashCommandParser {

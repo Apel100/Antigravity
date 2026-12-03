@@ -53,7 +53,7 @@ data class AvailableModelInfo(
     companion object {
         private val PARENTHESIS_REGEX = Regex("""\s*\([^)]*\)""")
         private val TIERED_REGEX = Regex("""[-_]tiered(?=[-_]|$)""", RegexOption.IGNORE_CASE)
-        private val EFFORT_REGEX = Regex("""[-_](?:thinking|high|medium|low|xhigh|max)(?=[-_]|$)""", RegexOption.IGNORE_CASE)
+        private val EFFORT_REGEX = Regex("""[-_](?:thinking|x[-_]?high|extra[-_]?high|high|medium|low|max)(?=[-_]|$)""", RegexOption.IGNORE_CASE)
         private val NON_ALPHANUM_REGEX = Regex("""[^a-zA-Z0-9.]""")
 
         fun normalizeForMatch(s: String): String {

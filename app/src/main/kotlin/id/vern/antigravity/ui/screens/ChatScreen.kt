@@ -40,7 +40,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -63,11 +62,16 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CallSplit
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -140,6 +144,7 @@ import id.vern.antigravity.R
 import id.vern.antigravity.ui.components.ChatBubble
 import id.vern.antigravity.ui.components.ChatInputBar
 import id.vern.antigravity.ui.components.GoogleSignInDialog
+import id.vern.antigravity.ui.components.InAppBrowserDialog
 import id.vern.antigravity.ui.components.ModelSelectorDialog
 import id.vern.antigravity.ui.theme.AntigravityBlue
 import id.vern.antigravity.ui.theme.AntigravityGreen
@@ -208,6 +213,8 @@ fun ChatScreen(
     var showSettingsBottomSheet by remember { mutableStateOf(false) }
     var showSkillsDialog by remember { mutableStateOf(false) }
     var showPluginsDialog by remember { mutableStateOf(false) }
+    var showInAppBrowser by remember { mutableStateOf(false) }
+    var drawerSearchQuery by remember { mutableStateOf("") }
     var settingsInitialPage by remember { mutableStateOf(SettingsPage.MAIN) }
     val listState = rememberLazyListState()
     val terminalReq by viewModel.openTerminalRequest.collectAsStateWithLifecycle()
@@ -579,10 +586,64 @@ fun ChatScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    val pinnedConversations = conversationHistory.filter { it.isPinned }
-                    val unpinnedConversations = conversationHistory.filter { !it.isPinned }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            androidx.compose.foundation.text.BasicTextField(
+                                value = drawerSearchQuery,
+                                onValueChange = { drawerSearchQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
+                                decorationBox = { inner ->
+                                    if (drawerSearchQuery.isEmpty()) {
+                                        Text(
+                                            text = "Search conversations...",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                        )
+                                    }
+                                    inner()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (drawerSearchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { drawerSearchQuery = "" },
+                                    modifier = Modifier.size(20.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(14.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    val filteredHistory = remember(conversationHistory, drawerSearchQuery) {
+                        val q = drawerSearchQuery.trim()
+                        if (q.isEmpty()) conversationHistory
+                        else conversationHistory.filter {
+                            it.title.contains(q, ignoreCase = true) ||
+                                (it.projectPath?.contains(q, ignoreCase = true) == true)
+                        }
+                    }
+                    val pinnedConversations = filteredHistory.filter { it.isPinned }
+                    val unpinnedConversations = filteredHistory.filter { !it.isPinned }
 
                     LazyColumn(
                         modifier = Modifier
@@ -1363,6 +1424,76 @@ fun ChatScreen(
                     }
                 )
                 DropdownMenuItem(
+                    text = { Text("Live Browser") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.OpenInBrowser,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    onClick = {
+                        showMenuDropdown = false
+                        showInAppBrowser = true
+                    }
+                )
+
+                DropdownMenuItem(
+                    text = { Text("Fork Conversation") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.CallSplit,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    onClick = {
+                        showMenuDropdown = false
+                        viewModel.forkConversation(context)
+                    }
+                )
+
+                DropdownMenuItem(
+                    text = { Text("Export Markdown") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    onClick = {
+                        showMenuDropdown = false
+                        val md = viewModel.exportConversationMarkdown(context)
+                        val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/markdown"
+                            putExtra(android.content.Intent.EXTRA_TEXT, md)
+                        }
+                        context.startActivity(android.content.Intent.createChooser(shareIntent, "Export Conversation (Markdown)"))
+                    }
+                )
+
+                DropdownMenuItem(
+                    text = { Text("Export JSON") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    onClick = {
+                        showMenuDropdown = false
+                        val jsonStr = viewModel.exportConversationJson(context)
+                        val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "application/json"
+                            putExtra(android.content.Intent.EXTRA_TEXT, jsonStr)
+                        }
+                        context.startActivity(android.content.Intent.createChooser(shareIntent, "Export Conversation (JSON)"))
+                    }
+                )
+
+                DropdownMenuItem(
                     text = { Text(stringResource(R.string.menu_archive_conversation)) },
                     leadingIcon = {
                         Icon(
@@ -1633,14 +1764,8 @@ fun ChatScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = innerPadding.calculateTopPadding())
-                    .then(
-                        if (isWideScreen) {
-                            Modifier.windowInsetsPadding(
-                                WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom)
-                            )
-                        } else {
-                            Modifier.imePadding()
-                        }
+                    .windowInsetsPadding(
+                        WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom)
                     )
             ) {
                 Box(
@@ -1854,6 +1979,12 @@ fun ChatScreen(
                     onSubagentClick = { subagent -> selectedSubagent = subagent },
                     onStopSubagent = { subagentId -> viewModel.stopSubagent(subagentId) },
                     onGetWorkspaceFiles = { query -> viewModel.getWorkspaceFiles(query) },
+                    onGetMentionSuggestions = { query -> viewModel.getMentionSuggestions(query) },
+                    onPasteClipboardClick = {
+                        if (!viewModel.pasteClipboardAttachment(context)) {
+                            Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                        }
+                    },
                     slashActions = slashActions,
                     onSlashMenuOpened = { viewModel.refreshCliSlashCommands(context) },
                     securityPreset = securityPreset,
@@ -1894,6 +2025,12 @@ fun ChatScreen(
             authError = authError,
             onDismissRequest = { viewModel.dismissGoogleSignInDialog() },
             onLaunchSignIn = { viewModel.startGoogleSignIn(context) }
+        )
+    }
+
+    if (showInAppBrowser) {
+        InAppBrowserDialog(
+            onDismiss = { showInAppBrowser = false }
         )
     }
 
