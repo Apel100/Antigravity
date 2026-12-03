@@ -196,6 +196,7 @@ fun ChatScreen(
     val cliModels by viewModel.cliModels.collectAsStateWithLifecycle()
     val quotaErrorMessage by viewModel.quotaErrorMessage.collectAsStateWithLifecycle()
     val queuedMessages by viewModel.queuedMessages.collectAsStateWithLifecycle()
+    val queuedMessagesMode by viewModel.queuedMessagesMode.collectAsStateWithLifecycle()
     val runningTasks by viewModel.runningTasks.collectAsStateWithLifecycle()
     val runningSubagents by viewModel.runningSubagents.collectAsStateWithLifecycle()
     val slashActions by viewModel.slashActions.collectAsStateWithLifecycle()
@@ -1948,6 +1949,7 @@ fun ChatScreen(
                     thinkingBudget = thinkingBudget,
                     attachedFiles = attachedFiles,
                     queuedMessages = queuedMessages,
+                    isSendImmediatelyMode = queuedMessagesMode.equals("Send Immediately", ignoreCase = true),
                     runningTasks = runningTasks,
                     runningSubagents = runningSubagents,
                     externalInputText = pendingInputText,

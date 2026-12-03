@@ -189,6 +189,7 @@ fun ChatInputBar(
     thinkingBudget: String,
     attachedFiles: List<AttachedFile>,
     queuedMessages: List<QueuedMessage> = emptyList(),
+    isSendImmediatelyMode: Boolean = false,
     runningTasks: List<RunningTask> = emptyList(),
     runningSubagents: List<RunningSubagent> = emptyList(),
     onSendMessage: (String) -> Unit,
@@ -512,7 +513,13 @@ fun ChatInputBar(
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = stringResource(R.string.chat_queued_messages_subtitle),
+                            text = stringResource(
+                                if (isSendImmediatelyMode) {
+                                    R.string.chat_queued_messages_subtitle_immediate
+                                } else {
+                                    R.string.chat_queued_messages_subtitle
+                                }
+                            ),
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                             maxLines = 1,

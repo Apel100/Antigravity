@@ -76,7 +76,8 @@ data class QueuedMessage(
     val id: String = UUID.randomUUID().toString(),
     val content: String,
     val attachments: List<AttachedFile> = emptyList(),
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val conversationId: String = ""
 )
 
 data class RunningTask(

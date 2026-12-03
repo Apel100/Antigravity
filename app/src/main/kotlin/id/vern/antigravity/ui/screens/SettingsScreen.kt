@@ -1058,6 +1058,17 @@ fun GeneralSettingsPage(
                                 }
                             }
 
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = if (queuedMode.equals("Send Immediately", ignoreCase = true)) {
+                                    "Delivers follow-up messages right after the current step finishes without stopping active generation."
+                                } else {
+                                    "Holds follow-up messages in the queue until the current turn finishes completely."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
                             Spacer(modifier = Modifier.height(14.dp))
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                             Spacer(modifier = Modifier.height(14.dp))
