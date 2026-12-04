@@ -1548,7 +1548,7 @@ class AntigravityViewModel : ViewModel() {
             addLog("Boot", "Launching CoreServerService (port 45158 & 45161)...")
             startCoreService(context)
 
-            delay(1000)
+            delay(100)
             mutableSetupProgress.value = 1.0f
             mutableBootStatusText.value = "Antigravity ready"
             addLog("Boot", "Antigravity ready")

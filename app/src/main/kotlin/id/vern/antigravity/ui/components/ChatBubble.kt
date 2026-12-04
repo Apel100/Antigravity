@@ -115,7 +115,8 @@ fun ChatBubble(
     val isUser = message.role == MessageRole.USER
 
     if (isUser) {
-        val isLongPrompt = isPinnedExecuting && (message.content.length > 80 || message.content.count { it == '\n' } >= 2)
+        val isCollapsiblePrompt = message.content.length > 140 || message.content.count { it == '\n' } >= 3
+        val isVeryTallPrompt = message.content.length > 450 || message.content.count { it == '\n' } >= 8
         var isExpanded by remember(message.id) { mutableStateOf(false) }
         val chevronRotation by animateFloatAsState(
             targetValue = if (isExpanded) 180f else 0f,
@@ -237,8 +238,23 @@ fun ChatBubble(
                         }
                     }
 
+                    if (isCollapsiblePrompt && isExpanded && isVeryTallPrompt && !isPinnedExecuting) {
+                        Row(
+                            horizontalArrangement = Arrangement.End,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                        ) {
+                            PromptTogglePill(
+                                isExpanded = true,
+                                chevronRotation = chevronRotation,
+                                onToggle = { isExpanded = false }
+                            )
+                        }
+                    }
+
                     if (message.content.isNotBlank()) {
-                        if (isPinnedExecuting && isLongPrompt && !isExpanded) {
+                        if (isCollapsiblePrompt && !isExpanded) {
                             Text(
                                 text = message.content,
                                 style = MaterialTheme.typography.bodySmall.copy(
@@ -247,17 +263,29 @@ fun ChatBubble(
                                     fontWeight = FontWeight.Normal
                                 ),
                                 color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                maxLines = if (isPinnedExecuting) 2 else 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { isExpanded = true }
                             )
                         } else {
-                            MarkdownText(
-                                markdown = message.content,
-                                textColor = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                                selectable = message.status == MessageStatus.SENT
-                            )
+                            val contentBoxModifier = if (isPinnedExecuting && isExpanded && isCollapsiblePrompt) {
+                                Modifier
+                                    .heightIn(max = 200.dp)
+                                    .verticalScroll(rememberScrollState())
+                            } else {
+                                Modifier
+                            }
+                            Box(modifier = contentBoxModifier) {
+                                MarkdownText(
+                                    markdown = message.content,
+                                    textColor = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    selectable = message.status == MessageStatus.SENT
+                                )
+                            }
                         }
                     }
 
@@ -269,24 +297,13 @@ fun ChatBubble(
                             .fillMaxWidth()
                             .padding(top = 8.dp)
                     ) {
-                        if (isLongPrompt) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { isExpanded = !isExpanded }
-                                    .padding(4.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.KeyboardArrowDown,
-                                    contentDescription = stringResource(R.string.chat_expand_collapse),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .rotate(chevronRotation)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
+                        if (isCollapsiblePrompt) {
+                            PromptTogglePill(
+                                isExpanded = isExpanded,
+                                chevronRotation = chevronRotation,
+                                onToggle = { isExpanded = !isExpanded }
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
                         }
 
                         if (!isExecuting && !isPinnedExecuting) {
@@ -1514,6 +1531,37 @@ fun FileBadge(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun PromptTogglePill(
+    isExpanded: Boolean,
+    chevronRotation: Float,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = stringResource(if (isExpanded) R.string.chat_prompt_show_less else R.string.chat_prompt_show_more),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
+            color = AntigravityBlue
+        )
+        Spacer(modifier = Modifier.width(2.dp))
+        Icon(
+            imageVector = Icons.Default.KeyboardArrowDown,
+            contentDescription = stringResource(R.string.chat_expand_collapse),
+            tint = AntigravityBlue,
+            modifier = Modifier
+                .size(15.dp)
+                .rotate(chevronRotation)
+        )
     }
 }
 

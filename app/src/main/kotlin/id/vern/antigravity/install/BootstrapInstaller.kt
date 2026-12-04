@@ -5,6 +5,7 @@ import android.os.Environment
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import id.vern.antigravity.BuildConfig
 import id.vern.antigravity.oauth.OAuthManager
 import id.vern.antigravity.util.AppLogger
 import id.vern.antigravity.util.NetworkDownloader
@@ -12,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -34,6 +36,8 @@ object BootstrapInstaller {
     private val BOOTSTRAP_URLS = listOf(BOOTSTRAP_URL, BOOTSTRAP_FALLBACK_URL)
     private const val BOOTSTRAP_SHA256 = "6a740663ffaca4e63cb5e485c08b150828ef07fd6325f1f2146414a2d256855c"
     private const val MARKER_FILE = ".installed"
+    private const val OVERLAY_SYNC_STAMP_FILE = ".overlay_sync_stamp"
+    private const val ENV_SYNC_STAMP_FILE = ".env_sync_stamp"
     private const val ERROR_LOG_FILE = "bootstrap_error.log"
 
     @Volatile
@@ -41,6 +45,9 @@ object BootstrapInstaller {
 
     @Volatile
     var lastStackTrace: String? = null
+
+    @Volatile
+    private var lastVerifiedEnvStamp: String? = null
 
     fun prefixDir(context: Context): File = File(context.filesDir, "usr")
     fun engineDir(context: Context): File = File(context.filesDir, "engine")
@@ -72,9 +79,19 @@ object BootstrapInstaller {
 
         if (isInstalled(context)) {
             AppLogger.d("Boot", "Linux userspace and engine verified")
-            ensurePermissions(context)
-            deployOverlayAndTools(context, prefix, engine)
-            createAgyWrapper(filesDir, prefix, engine)
+            val currentEnvStamp = computeEnvSyncStamp(context)
+            val diskEnvStamp = readStampFile(File(prefix, ENV_SYNC_STAMP_FILE))
+            if (currentEnvStamp != null && currentEnvStamp == diskEnvStamp) {
+                lastVerifiedEnvStamp = currentEnvStamp
+                return@withContext true
+            }
+            val apkStamp = computeApkStamp(context)
+            val overlayStampFile = File(prefix, OVERLAY_SYNC_STAMP_FILE)
+            if (apkStamp != readStampFile(overlayStampFile)) {
+                deployOverlayAndTools(context, prefix, engine)
+                writeStampFile(overlayStampFile, apkStamp)
+            }
+            ensurePermissions(context, force = true)
             return@withContext true
         }
 
@@ -101,10 +118,10 @@ object BootstrapInstaller {
 
             onProgress("Configuring CLI tools & agy-daemon...", 0.9f)
             deployOverlayAndTools(context, prefix, engine)
+            writeStampFile(File(prefix, OVERLAY_SYNC_STAMP_FILE), computeApkStamp(context))
 
             onProgress("Finalizing environment verification...", 0.97f)
-            ensurePermissions(context)
-            createAgyWrapper(filesDir, prefix, engine)
+            ensurePermissions(context, force = true)
 
             File(prefix, MARKER_FILE).writeText(
                 "installed=true\ntimestamp=${System.currentTimeMillis()}\narch=aarch64\n"
@@ -600,66 +617,70 @@ object BootstrapInstaller {
 
         try {
             agyWrapper.parentFile?.mkdirs()
-            agyWrapper.writeText(scriptContent, Charsets.UTF_8)
-            agyWrapper.setReadable(true, false)
-            agyWrapper.setExecutable(true, false)
-            try { Os.chmod(agyWrapper.absolutePath, 493) } catch (e: Exception) {}
-            Log.i(TAG, "Created agy wrapper at ${agyWrapper.absolutePath} with system sh interpreter")
+            val existing = if (agyWrapper.isFile) {
+                try { agyWrapper.readText(Charsets.UTF_8) } catch (_: Exception) { null }
+            } else null
+            if (existing != scriptContent) {
+                agyWrapper.writeText(scriptContent, Charsets.UTF_8)
+                agyWrapper.setReadable(true, false)
+                agyWrapper.setExecutable(true, false)
+                try { Os.chmod(agyWrapper.absolutePath, 493) } catch (e: Exception) {}
+                Log.i(TAG, "Created agy wrapper at ${agyWrapper.absolutePath} with system sh interpreter")
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to create agy wrapper: ${e.message}")
         }
     }
 
+    private fun writeTextIfChanged(file: File, content: String) {
+        file.parentFile?.mkdirs()
+        val existing = if (file.isFile) {
+            try { file.readText(Charsets.UTF_8) } catch (_: Exception) { null }
+        } else null
+        if (existing != content) {
+            file.writeText(content, Charsets.UTF_8)
+            file.setReadable(true, false)
+        }
+    }
+
     fun patchGlibcResolvConf(context: Context, engineDir: File) {
+        lastVerifiedEnvStamp = null
         val filesDir = context.filesDir
         val resolvFile = File(filesDir, "resolv.conf")
         val resolvContent = "nameserver 8.8.8.8\nnameserver 1.1.1.1\nnameserver 8.8.4.4\n"
         val hostsFile = File(filesDir, "hosts")
         val hostsContent = "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n"
         try {
-            resolvFile.writeText(resolvContent, Charsets.UTF_8)
-            resolvFile.setReadable(true, false)
-            File(File(filesDir, "home"), "resolv.conf").apply {
-                parentFile?.mkdirs()
-                writeText(resolvContent, Charsets.UTF_8)
-                setReadable(true, false)
-            }
-            File(File(filesDir, "usr/etc"), "resolv.conf").apply {
-                parentFile?.mkdirs()
-                writeText(resolvContent, Charsets.UTF_8)
-                setReadable(true, false)
-            }
+            writeTextIfChanged(resolvFile, resolvContent)
+            writeTextIfChanged(File(File(filesDir, "home"), "resolv.conf"), resolvContent)
+            writeTextIfChanged(File(File(filesDir, "usr/etc"), "resolv.conf"), resolvContent)
 
-            hostsFile.writeText(hostsContent, Charsets.UTF_8)
-            hostsFile.setReadable(true, false)
-            File(File(filesDir, "home"), "hosts").apply {
-                parentFile?.mkdirs()
-                writeText(hostsContent, Charsets.UTF_8)
-                setReadable(true, false)
-            }
-            File(File(filesDir, "usr/etc"), "hosts").apply {
-                parentFile?.mkdirs()
-                writeText(hostsContent, Charsets.UTF_8)
-                setReadable(true, false)
-            }
+            writeTextIfChanged(hostsFile, hostsContent)
+            writeTextIfChanged(File(File(filesDir, "home"), "hosts"), hostsContent)
+            writeTextIfChanged(File(File(filesDir, "usr/etc"), "hosts"), hostsContent)
         } catch (e: Exception) {}
 
         val agyBin = File(engineDir, "bin/agy")
         if (agyBin.isFile) {
-            try {
-                val restored = patchFileInPlace(
-                    agyBin,
-                    "/sdcard/dns.conf".toByteArray(Charsets.US_ASCII),
-                    "/etc/resolv.conf".toByteArray(Charsets.US_ASCII),
-                    replaceAll = true
-                )
-                if (restored) {
-                    agyBin.setReadable(true, false)
-                    agyBin.setExecutable(true, false)
-                    try { Os.chmod(agyBin.absolutePath, 493) } catch (e: Exception) {}
-                    Log.i(TAG, "Reverted legacy /sdcard/dns.conf in agy binary back to clean state")
-                }
-            } catch (e: Exception) {}
+            val agyMarker = File(agyBin.parentFile, ".${agyBin.name}.dns_reverted")
+            val agyStamp = "${agyBin.length()}_${agyBin.lastModified()}"
+            if (readStampFile(agyMarker) != agyStamp) {
+                try {
+                    val restored = patchFileInPlace(
+                        agyBin,
+                        "/sdcard/dns.conf".toByteArray(Charsets.US_ASCII),
+                        "/etc/resolv.conf".toByteArray(Charsets.US_ASCII),
+                        replaceAll = true
+                    )
+                    if (restored) {
+                        agyBin.setReadable(true, false)
+                        agyBin.setExecutable(true, false)
+                        try { Os.chmod(agyBin.absolutePath, 493) } catch (e: Exception) {}
+                        Log.i(TAG, "Reverted legacy /sdcard/dns.conf in agy binary back to clean state")
+                    }
+                    writeStampFile(agyMarker, "${agyBin.length()}_${agyBin.lastModified()}")
+                } catch (e: Exception) {}
+            }
         }
 
         val candidateLibcFiles = listOf(
@@ -670,6 +691,11 @@ object BootstrapInstaller {
         ).filter { it.isFile }
 
         candidateLibcFiles.forEach { libcFile ->
+            val libcMarker = File(libcFile.parentFile, ".${libcFile.name}.resolv_patched")
+            val libcStamp = "${libcFile.length()}_${libcFile.lastModified()}_${filesDir.absolutePath}"
+            if (readStampFile(libcMarker) == libcStamp) {
+                return@forEach
+            }
             try {
                 var modified = false
 
@@ -700,6 +726,7 @@ object BootstrapInstaller {
                     libcFile.setExecutable(true, false)
                     try { Os.chmod(libcFile.absolutePath, 493) } catch (e: Exception) {}
                 }
+                writeStampFile(libcMarker, "${libcFile.length()}_${libcFile.lastModified()}_${filesDir.absolutePath}")
             } catch (e: Exception) {
                 Log.w(TAG, "Failed patching ${libcFile.absolutePath}: ${e.message}")
             }
@@ -754,10 +781,65 @@ object BootstrapInstaller {
         return patched
     }
 
-    fun ensurePermissions(context: Context) {
+    private fun computeApkStamp(context: Context): String {
+        val apkPath = context.applicationInfo.sourceDir
+        val apkFile = if (!apkPath.isNullOrBlank()) File(apkPath) else null
+        val apkMeta = if (apkFile != null && apkFile.isFile) "${apkFile.length()}_${apkFile.lastModified()}" else "0_0"
+        return "${BuildConfig.VERSION_CODE}_$apkMeta"
+    }
+
+    private fun computeEnvSyncStamp(context: Context): String? {
         val filesDir = context.filesDir
         val prefix = prefixDir(context)
         val engine = engineDir(context)
+        val agyBin = File(engine, "bin/agy")
+        if (!agyBin.isFile) return null
+        val requiredFiles = listOf(
+            File(prefix, "bin/agy"),
+            File(prefix, "bin/pkg"),
+            File(filesDir, "resolv.conf"),
+            File(filesDir, "hosts"),
+            File(filesDir, "home/resolv.conf"),
+            File(filesDir, "home/hosts"),
+            File(prefix, "etc/resolv.conf"),
+            File(prefix, "etc/hosts")
+        )
+        if (requiredFiles.any { !it.isFile }) return null
+        val libcFile = File(engine, "glibc/lib/libc.so.6")
+        val libcMeta = if (libcFile.isFile) "${libcFile.length()}_${libcFile.lastModified()}" else "0_0"
+        val binDirMtime = File(prefix, "bin").lastModified()
+        val pkgDirMtime = File(prefix, "pkg").lastModified()
+        return "${computeApkStamp(context)}|${agyBin.length()}_${agyBin.lastModified()}|$libcMeta|$binDirMtime|$pkgDirMtime|${filesDir.absolutePath}"
+    }
+
+    private fun readStampFile(file: File): String? =
+        if (file.isFile) try { file.readText(Charsets.UTF_8).trim() } catch (_: Exception) { null } else null
+
+    private fun writeStampFile(file: File, stamp: String) {
+        try {
+            file.parentFile?.mkdirs()
+            file.writeText(stamp, Charsets.UTF_8)
+        } catch (_: Exception) {}
+    }
+
+    fun ensurePermissions(context: Context, force: Boolean = false) {
+        val filesDir = context.filesDir
+        val prefix = prefixDir(context)
+        val engine = engineDir(context)
+        val stampFile = File(prefix, ENV_SYNC_STAMP_FILE)
+
+        if (!force) {
+            val currentStamp = computeEnvSyncStamp(context)
+            if (currentStamp != null) {
+                if (currentStamp == lastVerifiedEnvStamp) {
+                    return
+                }
+                if (currentStamp == readStampFile(stampFile)) {
+                    lastVerifiedEnvStamp = currentStamp
+                    return
+                }
+            }
+        }
 
         createAgyWrapper(filesDir, prefix, engine)
 
@@ -772,10 +854,6 @@ object BootstrapInstaller {
                 CoreBinaryPatcher.patchBinary(context, f)
             }
         }
-
-        try {
-            id.vern.antigravity.oauth.OAuthManager.syncCompanionStateFiles(context)
-        } catch (e: Exception) {}
 
         TermuxShebangRewriter.rewriteDirectory(File(prefix, "bin"), prefix.absolutePath)
         TermuxShebangRewriter.rewriteDirectory(File(prefix, "pkg"), prefix.absolutePath)
@@ -831,6 +909,11 @@ object BootstrapInstaller {
             OAuthManager.checkAndImportExistingToken(context)
             OAuthManager.syncCompanionStateFiles(context)
         } catch (e: Exception) {}
+
+        computeEnvSyncStamp(context)?.let { updatedStamp ->
+            writeStampFile(stampFile, updatedStamp)
+            lastVerifiedEnvStamp = updatedStamp
+        }
     }
 }
 
@@ -852,10 +935,14 @@ object TermuxShebangRewriter {
         }
     }
 
-    private fun isLikelyText(bytes: ByteArray): Boolean {
-        val checkLen = minOf(bytes.size, 1024)
-        for (i in 0 until checkLen) {
-            if (bytes[i] == 0.toByte()) return false
+    private fun isLikelyTextPrefix(header: ByteArray, length: Int): Boolean {
+        if (length >= 4 && header[0] == 0x7F.toByte() && header[1] == 'E'.code.toByte() &&
+            header[2] == 'L'.code.toByte() && header[3] == 'F'.code.toByte()
+        ) {
+            return false
+        }
+        for (i in 0 until length) {
+            if (header[i] == 0.toByte()) return false
         }
         return true
     }
@@ -864,11 +951,20 @@ object TermuxShebangRewriter {
         if (!file.isFile || !file.canRead() || file.length() > 5 * 1024 * 1024) return false
         if (isSymlink(file)) return false
 
+        val header = ByteArray(512)
+        val headerRead = try {
+            FileInputStream(file).use { it.read(header) }
+        } catch (_: Exception) {
+            return false
+        }
+        if (headerRead < 2) return false
+
+        val isShebang = header[0] == '#'.code.toByte() && header[1] == '!'.code.toByte()
+        if (!isShebang && !isLikelyTextPrefix(header, headerRead)) return false
+
         val bytes = try { file.readBytes() } catch (e: Exception) { return false }
         if (bytes.size < 2) return false
-
-        val isShebang = bytes[0] == '#'.code.toByte() && bytes[1] == '!'.code.toByte()
-        if (!isShebang && !isLikelyText(bytes)) return false
+        if (!isShebang && !isLikelyTextPrefix(bytes, minOf(bytes.size, 1024))) return false
 
         val content = try { String(bytes, Charsets.UTF_8) } catch (e: Exception) { return false }
         var modified = content.replace(PREFIX_PATTERN, newPrefix)
