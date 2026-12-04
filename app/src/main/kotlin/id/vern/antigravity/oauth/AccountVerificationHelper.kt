@@ -328,12 +328,8 @@ object AccountVerificationHelper {
         } catch (_: Exception) {
             return url
         }
-        if (!AUTHUSER_EMPTY_PARAM_REGEX.containsMatchIn(url)) {
-            return url
-        }
-        return AUTHUSER_EMPTY_PARAM_REGEX.replaceFirst(url) { match ->
-            "${match.groupValues[1]}authuser=$encodedEmail"
-        }
+        val match = AUTHUSER_EMPTY_PARAM_REGEX.find(url) ?: return url
+        return url.replaceRange(match.range, "${match.groupValues[1]}authuser=$encodedEmail")
     }
 
     fun resolveSignedInEmail(context: Context, stateEmail: String? = null): String? {
