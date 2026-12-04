@@ -12,6 +12,7 @@ import id.vern.antigravity.executor.EngineExecutor
 import id.vern.antigravity.service.CloudCodeQuotaService
 import id.vern.antigravity.service.AgyModelsService
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -77,7 +78,7 @@ class AuthDelegate {
 
         onRefreshUserQuota(context)
 
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             if (OAuthManager.refreshTokenIfNeeded(context)) {
                 val newEmail = OAuthManager.getUserEmail(context)
                 mutableUserEmail.value = newEmail

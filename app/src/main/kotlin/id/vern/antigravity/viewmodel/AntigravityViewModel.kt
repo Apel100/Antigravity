@@ -652,26 +652,48 @@ class AntigravityViewModel : ViewModel() {
     val gitBranches: StateFlow<List<String>> = gitStatusDelegate.branches
     val gitWorktrees: StateFlow<List<String>> = gitStatusDelegate.worktrees
 
-    fun loadPreferences(context: Context) {
-        val loadedCliMap = ConversationPersistence.loadCliSessionMap(context)
-        if (loadedCliMap.isNotEmpty()) {
-            convIdToCliSessionId.putAll(loadedCliMap)
+    @Volatile
+    private var hasLoadedThemePrefs = false
+    private var asyncStartupLoadJob: Job? = null
+
+    /**
+     * Load persisted theme/workspace preferences immediately for the first Compose frame,
+     * then load heavy disk/JSON state once off the main thread without duplicating work
+     * between MainActivity.onCreate and SplashScreen's bootEngine.
+     */
+    fun loadPreferences(context: Context, forceReload: Boolean = false) {
+        val appContext = context.applicationContext ?: context
+        if (!hasLoadedThemePrefs || forceReload) {
+            settingsPreferencesDelegate.loadPreferences(
+                context = appContext,
+                onCliModelsDecoded = { mutableCliModels.value = it },
+                onWorkspaceLoaded = { projectWorkspaceDelegate.setWorkspacePathDirect(it) }
+            )
+            hasLoadedThemePrefs = true
         }
-        settingsPreferencesDelegate.loadPreferences(
-            context = context,
-            onCliModelsDecoded = { mutableCliModels.value = it },
-            onWorkspaceLoaded = { projectWorkspaceDelegate.setWorkspacePathDirect(it) }
-        )
-        refreshAuthState(context)
-        refreshPermissions(context)
-        refreshRules(context)
-        refreshSkills(context)
-        refreshPlugins(context)
-        refreshMcpServers(context)
-        refreshCustomAgents(context)
-        refreshHooks(context)
-        loadProjects(context)
-        loadConversationHistory(context)
+        val existingJob = asyncStartupLoadJob
+        if (!forceReload && existingJob != null && (existingJob.isActive || (existingJob.isCompleted && !existingJob.isCancelled))) {
+            return
+        }
+        if (forceReload) {
+            existingJob?.cancel()
+        }
+        asyncStartupLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            val loadedCliMap = ConversationPersistence.loadCliSessionMap(appContext)
+            if (loadedCliMap.isNotEmpty()) {
+                convIdToCliSessionId.putAll(loadedCliMap)
+            }
+            refreshAuthState(appContext)
+            refreshPermissions(appContext)
+            refreshRules(appContext)
+            refreshSkills(appContext)
+            refreshPlugins(appContext)
+            refreshMcpServers(appContext)
+            refreshCustomAgents(appContext)
+            refreshHooks(appContext)
+            loadProjects(appContext)
+            loadConversationHistory(appContext)
+        }
     }
 
     fun setModel(context: Context, model: String, budget: String = thinkingBudget.value, cliId: String? = null) =
@@ -804,8 +826,9 @@ class AntigravityViewModel : ViewModel() {
     }
 
     fun refreshCustomAgents(context: Context) {
-        viewModelScope.launch {
-            mutableCustomAgents.value = AgentAndHookConfigService.loadCustomAgents(context)
+        val appContext = context.applicationContext ?: context
+        viewModelScope.launch(Dispatchers.IO) {
+            mutableCustomAgents.value = AgentAndHookConfigService.loadCustomAgents(appContext)
         }
     }
 
@@ -833,8 +856,9 @@ class AntigravityViewModel : ViewModel() {
     }
 
     fun refreshHooks(context: Context) {
-        viewModelScope.launch {
-            val (list, raw) = AgentAndHookConfigService.loadHooks(context)
+        val appContext = context.applicationContext ?: context
+        viewModelScope.launch(Dispatchers.IO) {
+            val (list, raw) = AgentAndHookConfigService.loadHooks(appContext)
             mutableHooks.value = list
             mutableHooksRawJson.value = raw
         }
@@ -1549,6 +1573,7 @@ class AntigravityViewModel : ViewModel() {
             startCoreService(context)
 
             delay(100)
+            asyncStartupLoadJob?.join()
             mutableSetupProgress.value = 1.0f
             mutableBootStatusText.value = "Antigravity ready"
             addLog("Boot", "Antigravity ready")

@@ -525,8 +525,9 @@ class SettingsPreferencesDelegate {
     }
 
     fun refreshPermissions(context: Context, scope: CoroutineScope) {
-        scope.launch {
-            val state = PermissionConfigService.loadPermissions(context)
+        val appContext = context.applicationContext ?: context
+        scope.launch(Dispatchers.IO) {
+            val state = PermissionConfigService.loadPermissions(appContext)
             mutablePermissionState.value = state
         }
     }
@@ -595,8 +596,9 @@ class SettingsPreferencesDelegate {
     }
 
     fun refreshRules(context: Context, workspacePath: String, scope: CoroutineScope) {
-        scope.launch {
-            val rules = RuleConfigService.loadAllRules(context, workspacePath)
+        val appContext = context.applicationContext ?: context
+        scope.launch(Dispatchers.IO) {
+            val rules = RuleConfigService.loadAllRules(appContext, workspacePath)
             mutableInstalledRulesList.value = rules
         }
     }
@@ -658,8 +660,9 @@ class SettingsPreferencesDelegate {
     }
 
     fun refreshMcpServers(context: Context, scope: CoroutineScope) {
-        scope.launch {
-            val list = McpConfigService.loadMcpServers(context)
+        val appContext = context.applicationContext ?: context
+        scope.launch(Dispatchers.IO) {
+            val list = McpConfigService.loadMcpServers(appContext)
             mutableMcpServers.value = list
         }
     }
