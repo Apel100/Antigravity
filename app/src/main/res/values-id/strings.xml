@@ -266,6 +266,16 @@
     <string name="chat_prompt_show_more">Selengkapnya</string>
     <string name="chat_prompt_show_less">Sembunyikan</string>
     <string name="chat_auth_required_error">Error: Autentikasi Google diperlukan. Silakan login akun Google melalui dialog yang muncul untuk mulai berinteraksi dengan AI.</string>
+    <string name="chat_verification_required_title">Verifikasi Diperlukan</string>
+    <string name="chat_verification_required_summary">Verifikasi diperlukan — Google memerlukan verifikasi akun satu kali untuk Gmail ini sebelum melanjutkan.</string>
+    <string name="chat_verification_required_desc">Google memerlukan verifikasi akun satu kali untuk Gmail ini sebelum mengirim prompt. Selesaikan verifikasi di browser, lalu ketuk Coba Lagi.</string>
+    <string name="chat_verification_required_desc_email">Google memerlukan verifikasi akun satu kali untuk %1$s sebelum mengirim prompt. Selesaikan verifikasi di browser, lalu ketuk Coba Lagi.</string>
+    <string name="chat_verification_url_missing_hint">Tautan verifikasi tidak ditemukan di log terbaru. Ketuk Coba Lagi untuk membuat tautan baru.</string>
+    <string name="chat_btn_verify_account">Verifikasi Akun</string>
+    <string name="chat_btn_copy_link">Salin Tautan</string>
+    <string name="chat_btn_retry">Coba Lagi</string>
+    <string name="chat_verification_link_copied">Tautan verifikasi disalin</string>
+    <string name="chat_verification_browser_error">Tidak dapat membuka browser. Tautan disalin ke papan klip.</string>
     <string name="chat_task_completed">Tugas selesai</string>
     <string name="chat_step_execution_finished">Pemeriksaan langkah awal selesai: %s. Silakan berikan instruksi lanjutan.</string>
     <string name="chat_inspection_finished">Pemeriksaan selesai. Silakan berikan instruksi lanjutan.</string>

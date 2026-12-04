@@ -1878,6 +1878,10 @@ fun ChatScreen(
                                             onUndoPrompt = { userMsg ->
                                                 viewModel.undoPrompt(context, userMsg)
                                             },
+                                            onRetryVerification = { failedMsg ->
+                                                viewModel.retryVerificationTurn(context, failedMsg)
+                                            },
+                                            signedInEmail = userEmail,
                                             isExecuting = isExecuting
                                         )
                                     }
@@ -1916,6 +1920,10 @@ fun ChatScreen(
                                             onUndoPrompt = { userMsg ->
                                                 viewModel.undoPrompt(context, userMsg)
                                             },
+                                            onRetryVerification = { failedMsg ->
+                                                viewModel.retryVerificationTurn(context, failedMsg)
+                                            },
+                                            signedInEmail = userEmail,
                                             isExecuting = isExecuting
                                         )
                                     }
@@ -1931,6 +1939,10 @@ fun ChatScreen(
                                             onUndoPrompt = { userMsg ->
                                                 viewModel.undoPrompt(context, userMsg)
                                             },
+                                            onRetryVerification = { failedMsg ->
+                                                viewModel.retryVerificationTurn(context, failedMsg)
+                                            },
+                                            signedInEmail = userEmail,
                                             isExecuting = isExecuting
                                         )
                                     }

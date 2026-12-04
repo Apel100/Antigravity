@@ -127,7 +127,8 @@ data class ChatMessage(
     val steps: List<AgentExecutionStep> = emptyList(),
     val durationText: String? = null,
     val actionSummary: String? = null,
-    val fileChanges: TurnFileChanges? = null
+    val fileChanges: TurnFileChanges? = null,
+    val verificationUrl: String? = null
 ) {
     val attachedFiles: List<AttachedFile> get() = attachments
 

@@ -1347,8 +1347,21 @@ object EngineExecutor {
                 return@withContext -1
             }
             if (promptResp.has("error")) {
-                val errMsg = promptResp.optJSONObject("error")?.optString("message") ?: "ACP prompt error"
-                onOutputLine(errMsg, true)
+                val errObj = promptResp.optJSONObject("error")
+                val errMsg = errObj?.optString("message")?.takeIf { it.isNotBlank() } ?: "ACP prompt error"
+                if (errObj != null) {
+                    onOutputLine(
+                        JSONObject().apply {
+                            put("event", "acp_error")
+                            if (activeSessionId.isNotBlank()) put("conversation_id", activeSessionId)
+                            put("message", errMsg)
+                            put("error", errObj)
+                        }.toString(),
+                        true
+                    )
+                } else {
+                    onOutputLine(errMsg, true)
+                }
                 return@withContext 1
             }
 

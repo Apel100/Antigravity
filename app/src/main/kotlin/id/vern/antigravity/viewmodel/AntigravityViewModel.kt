@@ -74,6 +74,7 @@ import id.vern.antigravity.install.CoreUpdateManager
 import id.vern.antigravity.install.CoreUpdateInfo
 import id.vern.antigravity.oauth.OAuthManager
 import id.vern.antigravity.oauth.AccountManager
+import id.vern.antigravity.oauth.AccountVerificationHelper
 import id.vern.antigravity.oauth.StoredAccount
 import id.vern.antigravity.service.CoreServerService
 import id.vern.antigravity.service.ForegroundNotification
@@ -191,6 +192,8 @@ class AntigravityViewModel : ViewModel() {
         var needParagraphBreak: Boolean = false,
         val pendingBeforeAcpBuffer: MutableList<String> = mutableListOf(),
         var acpDispatchedInitialPrompt: Boolean = false,
+        val errorPayloads: MutableList<String> = mutableListOf(),
+        val rawDiagnosticSb: StringBuilder = StringBuilder(),
         val lock: Any = Any()
     )
 
@@ -2854,6 +2857,45 @@ class AntigravityViewModel : ViewModel() {
         }
     }
 
+    fun retryVerificationTurn(context: Context, failedAssistantMessage: ChatMessage) {
+        val convId = activeConversationId.value ?: return
+        if (mutableIsExecuting.value || isConversationExecuting(convId)) return
+
+        val currentMessages = conversationLiveMessages[convId] ?: mutableChatMessages.value
+        val asstIdx = currentMessages.indexOfFirst { it.id == failedAssistantMessage.id }
+        if (asstIdx == -1) return
+
+        val userMsg = (asstIdx - 1 downTo 0)
+            .map { currentMessages[it] }
+            .firstOrNull { it.role == MessageRole.USER }
+            ?: return
+
+        if (!OAuthManager.hasToken(context)) {
+            authDelegate.showGoogleSignInDialog()
+            return
+        }
+
+        addLog("Chat", "Retrying prompt after Google account verification (conv=$convId)")
+        if (asstIdx == currentMessages.lastIndex) {
+            val trimmed = currentMessages.dropLast(1)
+            updateConvMessages(convId) { trimmed }
+            saveMessagesForConversation(context, convId, trimmed)
+            executeAiTurn(
+                context = context,
+                prompt = userMsg.content,
+                convId = convId,
+                attachments = userMsg.attachments
+            )
+        } else {
+            dispatchMessageForConversation(
+                context = context,
+                targetConvId = convId,
+                content = userMsg.content,
+                currentAttachments = userMsg.attachments
+            )
+        }
+    }
+
     private fun executeAiTurn(
         context: Context,
         prompt: String,
@@ -3006,11 +3048,15 @@ class AntigravityViewModel : ViewModel() {
                     var autoContinue = true
                     var exitCode = 0
                     var authRequired = false
+                    var validationRequired = false
+                    var latestDiagnostics = ""
 
                     while (autoContinue && currentTurn < maxAutoTurns && coroutineContext.isActive) {
                         currentTurn++
                         synchronized(turnState.lock) {
                             turnState.outputSb.clear()
+                            turnState.errorPayloads.clear()
+                            turnState.rawDiagnosticSb.clear()
                             turnState.needParagraphBreak = false
                         }
 
@@ -3523,13 +3569,29 @@ class AntigravityViewModel : ViewModel() {
                                     "result" -> {
                                         val resultObj = json.optJSONObject("result")
                                         val finalResponse = resultObj?.optString("response")
+                                        val resultStatus = resultObj?.optString("status").orEmpty()
+                                        val errNode = resultObj?.opt("error") ?: json.opt("error")
                                         var targetAsstId = ""
                                         var currentOutput = ""
                                         var steerCount = 0
                                         synchronized(turnState.lock) {
+                                            if (resultStatus.equals("ERROR", ignoreCase = true) ||
+                                                (errNode != null && errNode != JSONObject.NULL)
+                                            ) {
+                                                turnState.errorPayloads.add(trimmed)
+                                            }
                                             if (!finalResponse.isNullOrBlank() && !turnState.hasSplitBubble) {
                                                 if (turnState.outputSb.isEmpty()) {
                                                     turnState.outputSb.append(finalResponse)
+                                                }
+                                            } else if (errNode != null && errNode != JSONObject.NULL && turnState.outputSb.isEmpty()) {
+                                                val errText = when (errNode) {
+                                                    is JSONObject -> errNode.optString("message").ifBlank { errNode.toString() }
+                                                    is String -> errNode
+                                                    else -> resultObj?.optString("message").orEmpty()
+                                                }.trim()
+                                                if (errText.isNotBlank()) {
+                                                    turnState.outputSb.append(errText)
                                                 }
                                             }
                                             targetAsstId = turnState.currentAssistantMsgId
@@ -3558,10 +3620,50 @@ class AntigravityViewModel : ViewModel() {
                                             }
                                         }
                                     }
+                                    "acp_error", "error" -> {
+                                        val errMsg = json.optString("message").ifBlank {
+                                            json.optJSONObject("error")?.optString("message").orEmpty()
+                                        }.ifBlank { trimmed }
+                                        TerminalSessionManager.appendAgyLine(errMsg)
+                                        val (targetAsstId, currentOutput) = synchronized(turnState.lock) {
+                                            turnState.errorPayloads.add(trimmed)
+                                            if (turnState.outputSb.isNotEmpty() && !turnState.outputSb.endsWith("\n")) {
+                                                turnState.outputSb.append("\n")
+                                            }
+                                            turnState.outputSb.append(errMsg)
+                                            turnState.currentAssistantMsgId to turnState.outputSb.toString()
+                                        }
+                                        updateConvMessages(convId) { list ->
+                                            list.map { msg ->
+                                                if (msg.id == targetAsstId) {
+                                                    msg.copy(content = currentOutput)
+                                                } else msg
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        if (json.has("error") ||
+                                            json.optString("status").equals("PERMISSION_DENIED", ignoreCase = true) ||
+                                            json.optString("reason").equals("VALIDATION_REQUIRED", ignoreCase = true) ||
+                                            trimmed.contains("validation_url")
+                                        ) {
+                                            val errMsg = json.optJSONObject("error")?.optString("message").orEmpty()
+                                                .ifBlank { json.optString("message") }
+                                            synchronized(turnState.lock) {
+                                                turnState.errorPayloads.add(trimmed)
+                                                if (errMsg.isNotBlank() && turnState.outputSb.isEmpty()) {
+                                                    turnState.outputSb.append(errMsg)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             } catch (e: Exception) {
                                 TerminalSessionManager.appendAgyLine(line)
                                 val (targetAsstId, currentOutput) = synchronized(turnState.lock) {
+                                    if (turnState.rawDiagnosticSb.length < 32_768) {
+                                        turnState.rawDiagnosticSb.append(line).append('\n')
+                                    }
                                     turnState.outputSb.append(line).append("\n")
                                     turnState.currentAssistantMsgId to turnState.outputSb.toString()
                                 }
@@ -3581,6 +3683,9 @@ class AntigravityViewModel : ViewModel() {
                             if (!trimmed.startsWith("Get:") && !trimmed.startsWith("#") && !trimmed.startsWith("Unpacking")) {
                                 TerminalSessionManager.appendAgyLine(line)
                                 val (targetAsstId, currentOutput) = synchronized(turnState.lock) {
+                                    if (turnState.rawDiagnosticSb.length < 32_768) {
+                                        turnState.rawDiagnosticSb.append(line).append('\n')
+                                    }
                                     turnState.outputSb.append(line).append("\n")
                                     turnState.currentAssistantMsgId to turnState.outputSb.toString()
                                 }
@@ -3674,9 +3779,29 @@ class AntigravityViewModel : ViewModel() {
                             }
                         }
 
-                        authRequired = finalCurrentOutput.contains("authentication required", ignoreCase = true) ||
+                        latestDiagnostics = synchronized(turnState.lock) {
+                            buildString {
+                                if (turnState.errorPayloads.isNotEmpty()) {
+                                    append(turnState.errorPayloads.joinToString("\n"))
+                                    append('\n')
+                                }
+                                if (turnState.rawDiagnosticSb.isNotEmpty()) {
+                                    append(turnState.rawDiagnosticSb.toString())
+                                    append('\n')
+                                }
+                                append(finalCurrentOutput)
+                            }
+                        }
+                        validationRequired = AccountVerificationHelper.isVerificationRequiredError(
+                            output = finalCurrentOutput,
+                            diagnosticPayload = latestDiagnostics,
+                            exitCode = exitCode
+                        )
+                        authRequired = !validationRequired && (
+                            finalCurrentOutput.contains("authentication required", ignoreCase = true) ||
                                 finalCurrentOutput.contains("authentication failed", ignoreCase = true) ||
                                 finalCurrentOutput.contains("visit the url to log in", ignoreCase = true)
+                            )
 
                         val intermediateParsed = parseTranscriptTurn(appContext, activeCliConvId)
                         val transcriptResponse = intermediateParsed.assistantResponse
@@ -3686,12 +3811,12 @@ class AntigravityViewModel : ViewModel() {
                         lastDiskCheckpointMs = maybeSaveExecutionCheckpoint(appContext, convId, lastDiskCheckpointMs, minIntervalMs = 2_000L)
 
                         val hasImmediateFollowUp = immediateSteerConversations[convId] == true
-                        if (fallbackSteerQueue.isNotEmpty() && exitCode == 0 && !authRequired) {
+                        if (fallbackSteerQueue.isNotEmpty() && exitCode == 0 && !authRequired && !validationRequired) {
                             autoContinue = true
                         } else if (hasImmediateFollowUp) {
                             autoContinue = false
                             addLog("Agent", "Yielding at step boundary for follow-up message (conv=$convId)")
-                        } else if (exitCode != 0 || authRequired || hasTextOutput || !hasExecutedSteps) {
+                        } else if (exitCode != 0 || authRequired || validationRequired || hasTextOutput || !hasExecutedSteps) {
                             autoContinue = false
                         } else {
                             addLog("Agent", "Turn $currentTurn completed with intermediate tool execution. Continuing to next turn for completion...")
@@ -3700,7 +3825,7 @@ class AntigravityViewModel : ViewModel() {
 
                     uiVm().authDelegate.setPendingAuthUrl(null)
 
-                    if (exitCode == 0) {
+                    if (exitCode == 0 && !validationRequired) {
                         OAuthManager.checkAndImportExistingToken(appContext)
                         OAuthManager.syncCompanionStateFiles(appContext)
                         uiVm().refreshAuthState(appContext)
@@ -3790,7 +3915,32 @@ class AntigravityViewModel : ViewModel() {
                     }
 
                     val transcriptResponse = if (!finalHasSplit) finalParsed.assistantResponse else null
-                    val finalContent = if (exitCode != 0 && authRequired) {
+                    val hasToolSteps = finalSteps.any { it.kind != AgentStepKind.THOUGHT }
+                    val combinedPayloadForVerification = buildString {
+                        if (latestDiagnostics.isNotBlank()) append(latestDiagnostics).append('\n')
+                        if (finalRawOut.isNotBlank()) append(finalRawOut).append('\n')
+                        if (!transcriptResponse.isNullOrBlank()) append(transcriptResponse)
+                    }
+                    val isVerificationRequired = validationRequired || AccountVerificationHelper.isVerificationRequiredError(
+                        output = finalRawOut.ifBlank { transcriptResponse.orEmpty() },
+                        diagnosticPayload = combinedPayloadForVerification,
+                        exitCode = exitCode,
+                        hasToolSteps = hasToolSteps
+                    )
+                    val resolvedVerificationUrl = if (isVerificationRequired) {
+                        AccountVerificationHelper.resolveVerificationUrl(
+                            context = appContext,
+                            payloadText = combinedPayloadForVerification,
+                            signedInEmail = uiVm().userEmail.value
+                        ).also { url ->
+                            addLog("Auth", "Google account verification required (urlExtracted=${url != null})")
+                        }
+                    } else null
+                    val effectiveExitCode = if (isVerificationRequired && exitCode == 0) 1 else exitCode
+
+                    val finalContent = if (isVerificationRequired) {
+                        appContext.getString(R.string.chat_verification_required_summary)
+                    } else if (effectiveExitCode != 0 && authRequired) {
                         appContext.getString(R.string.chat_auth_required_error)
                     } else if (finalRawOut.isNotEmpty()) {
                         finalRawOut
@@ -3820,13 +3970,14 @@ class AntigravityViewModel : ViewModel() {
                                 val actSummary = if (summaryParts.isNotEmpty()) summaryParts.joinToString(", ") else null
 
                                 msg.copy(
-                                    status = if (exitCode == 0) MessageStatus.SENT else MessageStatus.ERROR,
+                                    status = if (effectiveExitCode == 0) MessageStatus.SENT else MessageStatus.ERROR,
                                     content = finalContent,
                                     thinking = finalThinking,
                                     durationText = durText,
                                     actionSummary = actSummary,
                                     fileChanges = turnChanges,
-                                    steps = finalSteps
+                                    steps = finalSteps,
+                                    verificationUrl = resolvedVerificationUrl
                                 )
                             } else msg
                         }
@@ -3840,11 +3991,11 @@ class AntigravityViewModel : ViewModel() {
                             conversationTitle = activeTitle,
                             responsePreview = finalContent,
                             durationText = durText,
-                            isError = exitCode != 0
+                            isError = effectiveExitCode != 0
                         )
                     }
 
-                    if (autoTitleSeed != null && exitCode == 0 && !authRequired && finalContent.isNotBlank()) {
+                    if (autoTitleSeed != null && effectiveExitCode == 0 && !authRequired && !isVerificationRequired && finalContent.isNotBlank()) {
                         uiVm().launchContextualAutoTitle(
                             context = appContext,
                             convId = convId,

@@ -10,16 +10,13 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.BorderStroke
@@ -32,6 +29,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -55,17 +53,23 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import java.io.File
 import androidx.compose.material3.BasicAlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -73,7 +77,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -95,6 +101,7 @@ import id.vern.antigravity.data.ChatMessage
 import id.vern.antigravity.data.MessageRole
 import id.vern.antigravity.data.MessageStatus
 import id.vern.antigravity.data.TurnFileChanges
+import id.vern.antigravity.oauth.AccountVerificationHelper
 import id.vern.antigravity.ui.theme.AntigravityAmber
 import id.vern.antigravity.ui.theme.AntigravityBlue
 import id.vern.antigravity.ui.theme.AntigravityRed
@@ -108,6 +115,8 @@ fun ChatBubble(
     onOpenFile: (String) -> Unit = {},
     onOpenTerminal: (String) -> Unit = {},
     onUndoPrompt: (ChatMessage) -> Unit = {},
+    onRetryVerification: ((ChatMessage) -> Unit)? = null,
+    signedInEmail: String? = null,
     isPinnedExecuting: Boolean = false,
     isExecuting: Boolean = false
 ) {
@@ -748,6 +757,13 @@ fun ChatBubble(
                         }
                     }
                 }
+            } else if (AccountVerificationHelper.isVerificationBubble(message)) {
+                VerificationRequiredCard(
+                    message = message,
+                    signedInEmail = signedInEmail,
+                    isExecuting = isExecuting,
+                    onRetry = onRetryVerification
+                )
             } else if (message.content.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp),
@@ -1607,6 +1623,218 @@ private fun CompactCopyButton(
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VerificationRequiredCard(
+    message: ChatMessage,
+    signedInEmail: String?,
+    isExecuting: Boolean,
+    onRetry: ((ChatMessage) -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val effectiveEmail = remember(signedInEmail) {
+        signedInEmail?.trim()?.takeIf { it.isNotEmpty() }
+            ?: AccountVerificationHelper.resolveSignedInEmail(context)
+    }
+    var fallbackUrl by remember(message.id, message.verificationUrl, effectiveEmail) {
+        mutableStateOf<String?>(null)
+    }
+    var lookupCompleted by remember(message.id, message.verificationUrl) {
+        mutableStateOf(!message.verificationUrl.isNullOrBlank())
+    }
+
+    LaunchedEffect(message.id, message.verificationUrl, effectiveEmail) {
+        if (message.verificationUrl.isNullOrBlank()) {
+            val found = withContext(Dispatchers.IO) {
+                AccountVerificationHelper.resolveVerificationUrl(
+                    context = context,
+                    payloadText = message.content,
+                    signedInEmail = effectiveEmail
+                )
+            }
+            fallbackUrl = found
+            lookupCompleted = true
+        }
+    }
+
+    val resolvedUrl = remember(message.verificationUrl, fallbackUrl, effectiveEmail) {
+        val base = message.verificationUrl?.takeIf { it.isNotBlank() } ?: fallbackUrl
+        if (!base.isNullOrBlank()) {
+            AccountVerificationHelper.applyAuthUserHint(base, effectiveEmail)
+        } else {
+            null
+        }
+    }
+
+    val linkCopiedToast = stringResource(R.string.chat_verification_link_copied)
+    val browserErrorToast = stringResource(R.string.chat_verification_browser_error)
+    val verificationTitle = stringResource(R.string.chat_verification_required_title)
+
+    fun copyVerificationLink(url: String, toastMessage: String = linkCopiedToast) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(verificationTitle, url))
+        Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
+    }
+
+    Surface(
+        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp),
+        color = SemanticColors.StatusWarning.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, SemanticColors.StatusWarning.copy(alpha = 0.4f)),
+        modifier = modifier.widthIn(max = 600.dp)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(SemanticColors.StatusWarning.copy(alpha = 0.16f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = SemanticColors.StatusWarning,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = verificationTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (!effectiveEmail.isNullOrBlank()) {
+                        Text(
+                            text = effectiveEmail,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = if (!effectiveEmail.isNullOrBlank()) {
+                    stringResource(R.string.chat_verification_required_desc_email, effectiveEmail)
+                } else {
+                    stringResource(R.string.chat_verification_required_desc)
+                },
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            if (lookupCompleted && resolvedUrl.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.chat_verification_url_missing_hint),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Button(
+                    onClick = {
+                        val url = resolvedUrl ?: return@Button
+                        if (!AccountVerificationHelper.openVerificationUrl(context, url)) {
+                            copyVerificationLink(url, browserErrorToast)
+                        }
+                    },
+                    enabled = !resolvedUrl.isNullOrBlank(),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AntigravityBlue,
+                        contentColor = Color.White
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.OpenInBrowser,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.chat_btn_verify_account),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val url = resolvedUrl ?: return@OutlinedButton
+                        copyVerificationLink(url)
+                    },
+                    enabled = !resolvedUrl.isNullOrBlank(),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.chat_btn_copy_link),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                if (onRetry != null) {
+                    OutlinedButton(
+                        onClick = { onRetry(message) },
+                        enabled = !isExecuting,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.chat_btn_retry),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

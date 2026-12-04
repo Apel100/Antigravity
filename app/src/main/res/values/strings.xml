@@ -266,6 +266,16 @@
     <string name="chat_prompt_show_more">Show more</string>
     <string name="chat_prompt_show_less">Show less</string>
     <string name="chat_auth_required_error">Error: Google authentication required. Please sign in via the Google account dialog to start interacting with the AI agent.</string>
+    <string name="chat_verification_required_title">Verification Required</string>
+    <string name="chat_verification_required_summary">Verification required — Google requires one-time account verification for this Gmail before continuing.</string>
+    <string name="chat_verification_required_desc">Google requires one-time account verification for this Gmail before sending prompts. Complete verification in your browser, then tap Retry.</string>
+    <string name="chat_verification_required_desc_email">Google requires one-time account verification for %1$s before sending prompts. Complete verification in your browser, then tap Retry.</string>
+    <string name="chat_verification_url_missing_hint">Verification link could not be found in recent logs. Tap Retry to generate a fresh link.</string>
+    <string name="chat_btn_verify_account">Verify Account</string>
+    <string name="chat_btn_copy_link">Copy Link</string>
+    <string name="chat_btn_retry">Retry</string>
+    <string name="chat_verification_link_copied">Verification link copied</string>
+    <string name="chat_verification_browser_error">Could not open browser. Link copied to clipboard.</string>
     <string name="chat_task_completed">Task completed</string>
     <string name="chat_step_execution_finished">Initial step completed: %s. Awaiting further instructions.</string>
     <string name="chat_inspection_finished">Inspection completed. Awaiting further instructions.</string>
