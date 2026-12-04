@@ -8,6 +8,15 @@ import id.vern.antigravity.util.NetworkDownloader
 
 object CustomizationCatalogue {
 
+    const val RTK_PRIMARY_URL = "https://github.com/Apel100/Antigravity/releases/download/core-v1/rtk"
+    const val RTK_FALLBACK_URL = "https://github.com/KuatoDev/antigravity-bootstrap/releases/download/core-v1/rtk"
+    val RTK_DOWNLOAD_URLS = listOf(RTK_PRIMARY_URL, RTK_FALLBACK_URL)
+
+    private const val SKILLS_CATALOGUE_PRIMARY_URL = "https://raw.githubusercontent.com/Apel100/Antigravity/main/catalogue/skills.json"
+    private const val SKILLS_CATALOGUE_FALLBACK_URL = "https://raw.githubusercontent.com/KuatoDev/antigravity-catalogue/main/skills.json"
+    private const val PLUGINS_CATALOGUE_PRIMARY_URL = "https://raw.githubusercontent.com/Apel100/Antigravity/main/catalogue/plugins.json"
+    private const val PLUGINS_CATALOGUE_FALLBACK_URL = "https://raw.githubusercontent.com/KuatoDev/antigravity-catalogue/main/plugins.json"
+
     fun getDefaultSkillsCatalogue(): List<SkillCatalogueItem> {
         return listOf(
             SkillCatalogueItem(
@@ -59,36 +68,36 @@ object CustomizationCatalogue {
                 subPath = "skills/antislop-code"
             ),
             SkillCatalogueItem(
-                id = "rea-argonaut",
-                name = "rea-argonaut",
-                description = "Zero-G Reverse Engineering Anything & Verified Rust Reconstruction for Gemini 4 Argon and Google Antigravity 2.0.",
-                category = "Reverse Engineering",
-                repoUrl = "https://github.com/Vern-01/argonaut.git",
-                subPath = "skills/rea-argonaut"
+                id = "antigravity-guide",
+                name = "antigravity-guide",
+                description = "Comprehensive guide, quick reference, and sitemap for Google Antigravity, AGY CLI, and runtime architecture.",
+                category = "System Guide",
+                repoUrl = "",
+                subPath = null
             ),
             SkillCatalogueItem(
-                id = "android-cli",
-                name = "android-cli",
-                description = "Official Android CLI skill for project scaffolding, APK build, emulator orchestration, logcat, and layout inspection.",
-                category = "Mobile Dev",
-                repoUrl = "https://github.com/Vern-01/antigravity-community-skills.git",
-                subPath = "skills/android-cli"
+                id = "agy-customizations",
+                name = "agy-customizations",
+                description = "Comprehensive guide and reference for authoring custom skills, rules, hooks, and MCP servers in Antigravity.",
+                category = "System Guide",
+                repoUrl = "",
+                subPath = null
             ),
             SkillCatalogueItem(
-                id = "android-device-hub",
-                name = "android-device-hub",
-                description = "Android Device Hub sidecar skill to mirror, inspect, and control connected Android physical and virtual devices.",
-                category = "Mobile Dev",
-                repoUrl = "https://github.com/Vern-01/antigravity-community-skills.git",
-                subPath = "skills/device-hub"
-            ),
-            SkillCatalogueItem(
-                id = "compose-preview",
-                name = "compose-preview",
-                description = "Compose Preview sidecar skill to render Jetpack Compose @Preview composables inside Antigravity.",
+                id = "generative_ui",
+                name = "generative_ui",
+                description = "Render rich interactive HTML widgets, diagrams, controls, and visual components inline or as artifacts.",
                 category = "UI & Visual",
-                repoUrl = "https://github.com/Vern-01/antigravity-community-skills.git",
-                subPath = "skills/compose-preview"
+                repoUrl = "",
+                subPath = null
+            ),
+            SkillCatalogueItem(
+                id = "superpowers",
+                name = "superpowers",
+                description = "An agentic skills framework & software development methodology that works.",
+                category = "Developer Tools",
+                repoUrl = "https://github.com/obra/superpowers.git",
+                subPath = null
             ),
             SkillCatalogueItem(
                 id = "flutter-best-practices",
@@ -147,12 +156,12 @@ object CustomizationCatalogue {
                 subPath = "skills/retrieving-developer-knowledge"
             ),
             SkillCatalogueItem(
-                id = "reverse-engineer-anything",
-                name = "reverse-engineer-anything",
-                description = "Reverse engineer native, managed, Electron/JS, APKs, firmware, and browser targets with Zero-G inspection.",
-                category = "Reverse Engineering",
-                repoUrl = "https://github.com/Vern-01/argonaut.git",
-                subPath = "skills/reverse-engineer-anything"
+                id = "impeccable",
+                name = "impeccable",
+                description = "The design vocabulary for your coding agent. Steer with polish and bolder, review with critique and audit, catch AI slop before it ships.",
+                category = "UI & Visual",
+                repoUrl = "https://github.com/pbakaus/impeccable.git",
+                subPath = ".gemini/skills/impeccable"
             ),
             SkillCatalogueItem(
                 id = "system-architect",
@@ -408,17 +417,27 @@ object CustomizationCatalogue {
         return Pair(skills, plugins)
     }
 
+    private fun fetchCatalogueTextWithFallback(urls: List<String>): String? {
+        for (url in urls) {
+            val (code, body) = NetworkDownloader.httpGetString(url, connectTimeout = 10000, readTimeout = 10000)
+            if (code in 200..299 && !body.isNullOrBlank()) {
+                return body
+            }
+        }
+        return null
+    }
+
     fun fetchRemoteCatalogue(context: Context): Pair<List<SkillCatalogueItem>, List<SkillCatalogueItem>>? {
         return try {
             val cacheDir = File(context.filesDir, "cache").apply { mkdirs() }
 
-            val (_, skillsJson) = NetworkDownloader.httpGetString("https://raw.githubusercontent.com/KuatoDev/antigravity-catalogue/main/skills.json", connectTimeout = 10000, readTimeout = 10000)
+            val skillsJson = fetchCatalogueTextWithFallback(listOf(SKILLS_CATALOGUE_PRIMARY_URL, SKILLS_CATALOGUE_FALLBACK_URL))
             val parsedSkills = if (!skillsJson.isNullOrBlank()) parseCatalogueJson(skillsJson, false) else emptyList()
             if (parsedSkills.isNotEmpty() && skillsJson != null) {
                 try { File(cacheDir, "skills_catalogue.json").writeText(skillsJson) } catch (e: Exception) {}
             }
 
-            val (_, pluginsJson) = NetworkDownloader.httpGetString("https://raw.githubusercontent.com/KuatoDev/antigravity-catalogue/main/plugins.json", connectTimeout = 10000, readTimeout = 10000)
+            val pluginsJson = fetchCatalogueTextWithFallback(listOf(PLUGINS_CATALOGUE_PRIMARY_URL, PLUGINS_CATALOGUE_FALLBACK_URL))
             val parsedPlugins = if (!pluginsJson.isNullOrBlank()) parseCatalogueJson(pluginsJson, true) else emptyList()
             if (parsedPlugins.isNotEmpty() && pluginsJson != null) {
                 try { File(cacheDir, "plugins_catalogue.json").writeText(pluginsJson) } catch (e: Exception) {}

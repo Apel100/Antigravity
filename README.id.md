@@ -10,10 +10,12 @@
     <a href="README.id.md"><img src="https://img.shields.io/badge/Bahasa%20Indonesia-DC3545?style=for-the-badge" alt="Bahasa Indonesia" /></a>
   </p>
 
-  [![Android](https://img.shields.io/badge/Android-11.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://android.com)
+  [![Rilis Terbaru](https://img.shields.io/github/v/release/Apel100/Antigravity?style=flat-square&logo=github&color=2563EB)](https://github.com/Apel100/Antigravity/releases/latest)
+  [![Build APK](https://img.shields.io/github/actions/workflow/status/Apel100/Antigravity/android-release.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI%20Build)](https://github.com/Apel100/Antigravity/actions/workflows/android-release.yml)
+  [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://android.com)
   [![Arsitektur](https://img.shields.io/badge/Arsitektur-ARM64-blue?style=flat-square)](https://arm.com)
   [![UI](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
-  [![Bahasa](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
+  [![Kotlin](https://img.shields.io/badge/Kotlin-2.1.10-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
   [![Lisensi](https://img.shields.io/badge/Lisensi-AGPL_3.0-blue?style=flat-square)](LICENSE)
 
   <br /><br />
@@ -22,62 +24,64 @@
 
 </div>
 
-Antigravity for Android adalah aplikasi untuk menjalankan Google Antigravity AI coding agent langsung di HP Android. Aplikasi ini menyediakan userspace Linux ARM64 lokal dengan UI Jetpack Compose, sehingga agent bisa langsung akses workspace project, edit code, dan eksekusi command terminal (`git`, `bash`, `python`, `pkg`) langsung dari HP tanpa butuh PC.
-
-## Fitur
-
-- **UI Jetpack Compose**: Tampilan chat dan code editor ringan untuk layar HP.
-- **Userspace Linux Lokal**: Environment ARM64 dengan `bash`, `python3`, dan CLI tools.
-- **Engine Resmi Antigravity**: Menjalankan binary `language_server` resmi via login Google OAuth 2.0 PKCE.
-- **Package Manager `pkg`**: Package manager bawaan (Bash & AWK) untuk install tools langsung di terminal.
-- **Background Daemon (`agy-daemon`)**: Service background untuk cron task, file watcher, dan notifikasi status bar.
-- **Skills & Plugins**: Mengambil skills dan plugins komunitas langsung dari katalog.
-
-## Repo Terkait
-
-- [KuatoDev/antigravity-bootstrap](https://github.com/KuatoDev/antigravity-bootstrap) — Rootfs Linux ARM64 yang diekstrak saat pertama kali aplikasi dibuka.
-- [KuatoDev/antigravity-catalogue](https://github.com/KuatoDev/antigravity-catalogue) — Katalog skills dan plugins. Submit pull request ke sini jika ingin menambahkan skill buatan sendiri :)
-
-## Persyaratan
-
-- Android 11 ke atas (`arm64-v8a`)
-- Izin akses storage & notifikasi
-
-## Komunitas
-
-- **Channel Telegram**: [t.me/vernkuato](https://t.me/vernkuato)
-- **Grup Telegram**: [t.me/kuatodevprojects](https://t.me/kuatodevprojects)
-
-## Donasi
-
-Jika Antigravity for Android bermanfaat untuk Anda dan ingin mendukung pengembangannya, Anda dapat berdonasi melalui:
-
-<div align="center">
-
-  <a href="https://saweria.co/kuatodev">
-    <img src="assets/saweria-qr.png" alt="QR Code Saweria" width="180" height="180" style="border-radius: 12px; background: white; padding: 8px;" />
-  </a>
-
-  <br />
-
-  [![Saweria](https://img.shields.io/badge/Saweria-kuatodev-FAAE2B?style=for-the-badge&logo=coffee&logoColor=black)](https://saweria.co/kuatodev)
-  &nbsp;
-  [![PayPal](https://img.shields.io/badge/PayPal-vernkuato-00457C?style=for-the-badge&logo=paypal&logoColor=white)](http://paypal.me/vernkuato)
-
-  <p><sub>Scan kode QR di atas atau kunjungi <strong><a href="https://saweria.co/kuatodev">Saweria</a></strong> (QRIS, GoPay, OVO, Dana, LinkAja) atau <strong><a href="http://paypal.me/vernkuato">PayPal</a></strong>.</sub></p>
-
-</div>
-
-## Credits
-
-- **[Muhamad Irsyad Al Bana (irsyadbana31)](https://github.com/irsyadbana31)**: Streaming pemikiran langsung ACP, sinkronisasi kuota Cloud Code, pembuka berkas FileProvider, dan notifikasi penyelesaian.
-- **[Douglas (douglasmidiacerta)](https://github.com/douglasmidiacerta)**: Status eksekusi agen pada notifikasi latar depan dan lokalisasi bahasa Portugis.
-- **[Werdik (werdio325-png)](https://github.com/werdio325-png)** — `pkg`, `agy-daemon`, dan script userspace.
-- **[Termux](https://github.com/termux)** — Base rootfs ARM64 dan `libtermux-exec`.
-- **[Google DeepMind](https://deepmind.google)** — Binary inti `language_server` Antigravity.
+**Antigravity for Android** (dikelola & dikembangkan aktif oleh **[Apel100](https://github.com/Apel100)**) menghadirkan agen coding AI otonom Google Antigravity langsung di perangkat Android. Aplikasi ini menyediakan userspace Linux ARM64 mandiri dengan antarmuka native Jetpack Compose + Material 3, sehingga agen dapat memeriksa workspace, mengedit kode, menjelajah web lewat WebView MCP bridge bawaan, dan menjalankan perintah terminal (`git`, `bash`, `python3`, `pkg`) langsung di HP tanpa PC.
 
 ---
 
-<div align="center">
-  <sub>Dirilis di bawah lisensi GNU Affero General Public License v3.0 (AGPL-3.0).</sub>
-</div>
+## Fitur Utama
+
+### Runtime Agen & Kecerdasan
+- **Core Resmi Antigravity (`language_server`)**: Menjalankan daemon native ARM64 Antigravity melalui lapisan kompatibilitas glibc dan patching ELF (`CoreBinaryPatcher`), terautentikasi via Google OAuth 2.0 PKCE.
+- **Steering Mid-Turn & Antrean Percakapan**: Arahkan atau antrekan instruksi lanjutan saat agen sedang berjalan tanpa menghentikan proses generasi, dengan isolasi eksekusi per percakapan.
+- **Memori Konteks Bergulir (`ProjectContextMemoryService`)**: Menyimpan riwayat hidup per proyek dan per percakapan agar sesi lanjutan tetap memahami konteks kerja sebelumnya.
+- **Izin Interaktif & Pertanyaan Terstruktur**: Dialog Android native (`InteractiveAgentDialogs`) untuk meninjau izin perintah dan menjawab pertanyaan pilihan ganda langsung di layar.
+- **Multi-Akun OAuth & Sinkronisasi Kuota Adaptif**: Ganti akun Google dengan mudah dan pantau kuota serta tingkat penalaran model (`Low` / `Medium` / `High` / `XHigh`).
+
+### Alat Bawaan, Browser & Kustomisasi
+- **Browser WebView Chromium + MCP Bridge**: Browser WebView internal (`WebViewBrowserManager`, `AndroidBridgeInstaller`) yang terhubung melalui `agy-browser`, `agy-device`, dan server MCP `android-browser`.
+- **Manajer Agen Kustom, Subagen & Hook**: Buat dan kelola persona agen kustom serta aturan hook langsung dari pengaturan aplikasi (`AgentAndHookConfigService`).
+- **Katalog Skills, Plugins & Manajer MCP**: Jelajahi, pasang, perbarui, dan konfigurasi server MCP serta skills/plugins (`catalogue/`), termasuk `rtk`.
+- **Bootstrap & Katalog Self-Hosted**: Rootfs ARM64 (`core-v1` release), binary `rtk`, dan manifest `catalogue/` di-mirror langsung di repositori ini dengan fallback otomatis.
+
+### Workspace Mobile & Ketahanan Background
+- **Workspace & Code Editor Jetpack Compose**: Tata letak responsif 3-zona untuk layar portrait & landscape, editor kode dengan mode Preview/Raw, status Git (`GitStatusDelegate`), serta penampil diff/changelog.
+- **Ketahanan Tugas Background**: `WakeLockHolder` dengan reference-counting, `CoreServerService`, notifikasi status langsung, dan persistensi percakapan agar tugas panjang tidak terhenti di latar belakang.
+- **Userspace Linux ARM64 (`pkg` & `agy-daemon`)**: Dilengkapi `bash`, `python3`, `git`, `curl`, package manager `pkg`, dan penjadwal `agy-daemon`.
+
+---
+
+## Instalasi
+
+1. Unduh APK bertanda tangan terbaru dari halaman [**Releases**](https://github.com/Apel100/Antigravity/releases/latest).
+2. Pasang di perangkat Android **`arm64-v8a`** dengan **Android 8.0+ (API 26+)** (disarankan Android 11+ untuk akses penyimpanan penuh).
+3. Berikan izin penyimpanan dan notifikasi saat diminta; saat pertama kali dibuka, aplikasi akan mengunduh serta memverifikasi `bootstrap-aarch64.zip` (`SHA-256`) dan engine inti `agy` secara otomatis.
+4. Untuk tugas panjang di background, izinkan mode baterai **Tidak dibatasi / Unrestricted** saat diminta.
+
+---
+
+## Membangun dari Source Code
+
+Prasyarat: **JDK 17** dan **Android SDK** (`compileSdk = 36`, `minSdk = 26`).
+
+```bash
+git clone https://github.com/Apel100/Antigravity.git
+cd Antigravity
+./gradlew assembleDebug
+```
+
+---
+
+## Kontribusi & Keamanan
+
+- Lihat [CONTRIBUTING.md](CONTRIBUTING.md) untuk panduan fork, branch, dan Pull Request. Branch `main` dilindungi agar stabil untuk seluruh pengguna.
+- Lihat [SECURITY.md](SECURITY.md) untuk pelaporan celah keamanan secara bertanggung jawab.
+
+---
+
+## Lisensi & Kredit Upstream
+
+Dirilis di bawah lisensi **GNU Affero General Public License v3.0 ([AGPL-3.0](LICENSE))**.
+
+- **[Apel100](https://github.com/Apel100)** — Pengelola aktif & pengembang fitur v1.0.3–v1.0.7+ (browser WebView & bridge MCP bawaan, agen/hook kustom, izin interaktif, steering mid-turn langsung, memori konteks bergulir, ketahanan layanan background, penampil diff/changelog Git, serta mirror infrastruktur self-hosted).
+- **Basis Upstream**: Dikembangkan dari `KuatoDev/Antigravity` oleh **[Vern (KuatoDev)](https://github.com/KuatoDev)** bersama kontributor upstream **[Muhamad Irsyad Al Bana (irsyadbana31)](https://github.com/irsyadbana31)**, **[Douglas (douglasmidiacerta)](https://github.com/douglasmidiacerta)**, dan **[Werdik (werdio325-png)](https://github.com/werdio325-png)**.
+- **Fondasi**: **[Termux](https://github.com/termux)** (basis rootfs ARM64 & `libtermux-exec`) dan **[Google DeepMind](https://deepmind.google)** (binary inti `language_server` Antigravity).

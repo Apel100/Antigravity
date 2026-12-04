@@ -20,6 +20,10 @@ class CustomizationInstallerDelegate {
     private val mutableActiveInstallProgress = MutableStateFlow<CustomizationInstallProgress?>(null)
     val activeInstallProgress: StateFlow<CustomizationInstallProgress?> = mutableActiveInstallProgress.asStateFlow()
 
+    private fun buildRtkDownloadCommand(targetPath: String): String =
+        "curl -fsSL --retry 3 -o '$targetPath' '${CustomizationCatalogue.RTK_PRIMARY_URL}' || " +
+            "curl -fsSL --retry 2 -o '$targetPath' '${CustomizationCatalogue.RTK_FALLBACK_URL}'"
+
     fun dismissInstallProgress() {
         mutableActiveInstallProgress.value = null
     }
@@ -302,9 +306,9 @@ class CustomizationInstallerDelegate {
                 try { usrBinRtk.setExecutable(true, false) } catch (_: Exception) {}
                 val usrBinPath = usrBinRtk.absolutePath
                 val runtimeBinPath = runtimeRtk.absolutePath
-                val rtkDownloadUrl = "https://github.com/KuatoDev/antigravity-bootstrap/releases/download/core-v1/rtk"
+                val rtkDownloadCmd = buildRtkDownloadCommand(usrBinPath)
 
-                "echo '[Agent] Preparing environment for RTK plugin...' && mkdir -p '$pluginDir/rules' '$homePluginDir/rules' && if ! command -v rtk >/dev/null 2>&1; then if [ -f '$runtimeBinPath' ]; then cp '$runtimeBinPath' '$usrBinPath' 2>/dev/null && chmod +x '$usrBinPath' 2>/dev/null; elif [ -f '$usrBinPath' ]; then chmod +x '$usrBinPath' 2>/dev/null; else echo '[Agent] Downloading RTK binary from release payload...' && curl -sSL --retry 3 -o '$usrBinPath' '$rtkDownloadUrl' && chmod +x '$usrBinPath' 2>/dev/null; fi; fi && if command -v rtk >/dev/null 2>&1; then echo '[Agent] Initializing RTK for Antigravity agent...' && rtk init --agent antigravity --global --auto-patch 2>&1 || true && cp -r '$pluginDir'/* '$homePluginDir/' 2>/dev/null; agy-fix-paths '$pluginDir' 2>/dev/null || true; echo \"[Agent] Verified: $(rtk --version 2>&1)\" && echo '[Agent] RTK plugin installed and verified!'; else echo '[Agent Error] Failed to install or download RTK binary.'; exit 1; fi"
+                "echo '[Agent] Preparing environment for RTK plugin...' && mkdir -p '$pluginDir/rules' '$homePluginDir/rules' && if ! command -v rtk >/dev/null 2>&1; then if [ -f '$runtimeBinPath' ]; then cp '$runtimeBinPath' '$usrBinPath' 2>/dev/null && chmod +x '$usrBinPath' 2>/dev/null; elif [ -f '$usrBinPath' ]; then chmod +x '$usrBinPath' 2>/dev/null; else echo '[Agent] Downloading RTK binary from release payload...' && ($rtkDownloadCmd) && chmod +x '$usrBinPath' 2>/dev/null; fi; fi && if command -v rtk >/dev/null 2>&1; then echo '[Agent] Initializing RTK for Antigravity agent...' && rtk init --agent antigravity --global --auto-patch 2>&1 || true && cp -r '$pluginDir'/* '$homePluginDir/' 2>/dev/null; agy-fix-paths '$pluginDir' 2>/dev/null || true; echo \"[Agent] Verified: $(rtk --version 2>&1)\" && echo '[Agent] RTK plugin installed and verified!'; else echo '[Agent Error] Failed to install or download RTK binary.'; exit 1; fi"
             }
             "antislop" -> {
                 "echo '[Agent] Preparing environment for Anti-Slop plugin...' && rm -rf '$tmpDir' '$pluginDir' && mkdir -p '$pluginDir' '$homePluginDir' && echo '[Agent] Cloning Anti-Slop repository...' && git clone --depth 1 https://github.com/miqdadbadjuber/anti-slop.git '$tmpDir' && echo '[Agent] Installing plugin files and rules...' && cp -r '$tmpDir'/* '$pluginDir/' 2>/dev/null && if [ -f '$pluginDir/rules/antislop.md' ] && [ ! -f '$pluginDir/rules/AGENTS.md' ]; then cp '$pluginDir/rules/antislop.md' '$pluginDir/rules/AGENTS.md'; fi && cp -r '$pluginDir'/* '$homePluginDir/' 2>/dev/null && rm -rf '$tmpDir' && echo '[Agent] Running agy-fix-paths...' && agy-fix-paths '$pluginDir' 2>/dev/null || true; echo '[Agent] Plugin Anti-Slop successfully installed and verified!'"
@@ -423,9 +427,9 @@ class CustomizationInstallerDelegate {
         val gitEnvSetup = CustomizationTracker.prepareGitEnv(context)
 
         val usrRtkPath = File(context.filesDir, "usr/bin/rtk").absolutePath
-        val rtkDownloadUrl = "https://github.com/KuatoDev/antigravity-bootstrap/releases/download/core-v1/rtk"
+        val rtkDownloadCmd = buildRtkDownloadCommand(usrRtkPath)
         val rawCmd = if (track.isPlugin && track.id.lowercase() == "rtk") {
-            "echo '[RTK] Updating RTK configuration...' && if [ ! -f '$usrRtkPath' ]; then echo '[RTK] Downloading RTK binary from release payload...' && curl -sSL --retry 3 -o '$usrRtkPath' '$rtkDownloadUrl'; fi && chmod +x '$usrRtkPath' 2>/dev/null && rtk init --agent antigravity --global --auto-patch 2>&1 && cp -r '$targetDir'/* '$homeTargetDir/' 2>/dev/null; agy-fix-paths '$targetDir' 2>/dev/null || true; echo \"[RTK plugin successfully updated: $(rtk --version 2>&1)]\""
+            "echo '[RTK] Updating RTK configuration...' && if [ ! -f '$usrRtkPath' ]; then echo '[RTK] Downloading RTK binary from release payload...' && ($rtkDownloadCmd); fi && chmod +x '$usrRtkPath' 2>/dev/null && rtk init --agent antigravity --global --auto-patch 2>&1 && cp -r '$targetDir'/* '$homeTargetDir/' 2>/dev/null; agy-fix-paths '$targetDir' 2>/dev/null || true; echo \"[RTK plugin successfully updated: $(rtk --version 2>&1)]\""
         } else if (track.isPlugin && File(targetDir, ".git").exists()) {
             "cd '$targetDir' && git pull && cp -r '$targetDir'/* '$homeTargetDir/' 2>/dev/null; agy-fix-paths '$targetDir' 2>/dev/null || true; echo '[$typeLabel ${track.name} successfully updated!]'"
         } else if (!track.subPath.isNullOrBlank()) {

@@ -170,10 +170,12 @@
     <string name="about_modules_header">Modul Arsitektur Utama</string>
     <string name="about_libraries_header">Library &amp; Runtime Environment</string>
     <string name="about_btn_open_repo">Buka di GitHub</string>
-    <string name="about_repo_name">KuatoDev/Antigravity</string>
+    <string name="about_repo_name">Apel100/Antigravity</string>
     <string name="about_repo_desc">Aplikasi Android native untuk Google Antigravity</string>
-    <string name="about_contrib_vern_title">Vern (KuatoDev)</string>
-    <string name="about_contrib_vern_desc">Arsitektur aplikasi Android, implementasi Kotlin, UI Jetpack Compose, dan integrasi Google OAuth.</string>
+    <string name="about_contrib_apel_title">Apel100 (@Apel100)</string>
+    <string name="about_contrib_apel_desc">Pengelola aktif; browser WebView &amp; bridge MCP bawaan, agen &amp; hook kustom, izin interaktif, steering mid-turn langsung, memori konteks, dan ketahanan daemon.</string>
+    <string name="about_contrib_vern_title">Vern (KuatoDev) — Basis Upstream</string>
+    <string name="about_contrib_vern_desc">Arsitektur awal aplikasi Android, basis Kotlin native, UI Jetpack Compose, dan alur Google OAuth (AGPL-3.0).</string>
     <string name="about_contrib_irsyad_title">Muhamad Irsyad Al Bana (@irsyadbana31)</string>
     <string name="about_contrib_irsyad_desc">Streaming pemikiran langsung ACP, sinkronisasi kuota Cloud Code, pembuka berkas FileProvider, dan notifikasi penyelesaian.</string>
     <string name="about_contrib_douglas_title">Douglas (@douglasmidiacerta)</string>
@@ -302,7 +304,7 @@
     <string name="chat_action_ran_commands">menjalankan perintah</string>
     <string name="chat_action_edited_file">mengubah file</string>
     <string name="dialog_model_selector_title">Model &amp; Penalaran</string>
-    <string name="about_creator">Dibuat oleh Vern</string>
+    <string name="about_creator">Dikelola oleh Apel100</string>
 
     <string name="drawer_conversations_title">Percakapan</string>
     <string name="drawer_projects_title">Project</string>
@@ -518,9 +520,6 @@
     <string name="core_update_action_desc">Pembaruan core tersedia</string>
     <string name="dialog_core_update_title">Pembaruan Core Engine</string>
     <string name="dialog_core_update_msg">Pembaruan core engine baru (v%1$s) telah tersedia. Versi saat ini adalah v%2$s. Apakah Anda ingin memperbarui sekarang?</string>
-
-    <string name="about_btn_telegram_channel">Channel Telegram</string>
-    <string name="about_btn_telegram_community">Komunitas Telegram</string>
 
     <string name="editor_mode_preview">Pratinjau</string>
     <string name="editor_mode_raw">Raw</string>

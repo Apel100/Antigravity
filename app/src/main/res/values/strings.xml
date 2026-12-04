@@ -170,10 +170,12 @@
     <string name="about_modules_header">Core Architecture Modules</string>
     <string name="about_libraries_header">Libraries &amp; Runtime</string>
     <string name="about_btn_open_repo">Open on GitHub</string>
-    <string name="about_repo_name">KuatoDev/Antigravity</string>
+    <string name="about_repo_name">Apel100/Antigravity</string>
     <string name="about_repo_desc">Native Android client for Google Antigravity</string>
-    <string name="about_contrib_vern_title">Vern (KuatoDev)</string>
-    <string name="about_contrib_vern_desc">Android application architecture, native Kotlin implementation, Jetpack Compose UI, and Google OAuth flow.</string>
+    <string name="about_contrib_apel_title">Apel100 (@Apel100)</string>
+    <string name="about_contrib_apel_desc">Active maintainer; built-in WebView browser &amp; MCP bridge, custom agents &amp; hooks, interactive permissions, live mid-turn steering, context memory, and daemon stability.</string>
+    <string name="about_contrib_vern_title">Vern (KuatoDev) — Upstream Base</string>
+    <string name="about_contrib_vern_desc">Original Android application architecture, native Kotlin base, Jetpack Compose UI, and Google OAuth flow (AGPL-3.0).</string>
     <string name="about_contrib_irsyad_title">Muhamad Irsyad Al Bana (@irsyadbana31)</string>
     <string name="about_contrib_irsyad_desc">ACP live thought streaming, Cloud Code quota sync, native FileProvider opener, and completion notifications.</string>
     <string name="about_contrib_douglas_title">Douglas (@douglasmidiacerta)</string>
@@ -302,7 +304,7 @@
     <string name="chat_action_ran_commands">ran commands</string>
     <string name="chat_action_edited_file">edited file</string>
     <string name="dialog_model_selector_title">Model &amp; Reasoning</string>
-    <string name="about_creator">Created by Vern</string>
+    <string name="about_creator">Maintained by Apel100</string>
 
     <string name="drawer_conversations_title">Conversations</string>
     <string name="drawer_projects_title">Projects</string>
@@ -518,9 +520,6 @@
     <string name="core_update_action_desc">Core update available</string>
     <string name="dialog_core_update_title">Core Engine Update</string>
     <string name="dialog_core_update_msg">A new core engine update (v%1$s) is available. Current version is v%2$s. Would you like to update now?</string>
-
-    <string name="about_btn_telegram_channel">Telegram Channel</string>
-    <string name="about_btn_telegram_community">Telegram Community</string>
 
     <string name="editor_mode_preview">Preview</string>
     <string name="editor_mode_raw">Raw</string>

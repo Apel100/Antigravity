@@ -5972,7 +5972,7 @@ fun AboutSettingsPage(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/KuatoDev/Antigravity"))
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Apel100/Antigravity"))
                                 context.startActivity(intent)
                             },
                             shape = RoundedCornerShape(8.dp),
@@ -5996,7 +5996,7 @@ fun AboutSettingsPage(
                         }
                         OutlinedButton(
                             onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/KuatoDev/antigravity-bootstrap"))
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Apel100/Antigravity/releases/tag/core-v1"))
                                 context.startActivity(intent)
                             },
                             shape = RoundedCornerShape(8.dp),
@@ -6019,7 +6019,7 @@ fun AboutSettingsPage(
                         }
                         OutlinedButton(
                             onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/KuatoDev/antigravity-catalogue"))
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Apel100/Antigravity/tree/main/catalogue"))
                                 context.startActivity(intent)
                             },
                             shape = RoundedCornerShape(8.dp),
@@ -6041,42 +6041,6 @@ fun AboutSettingsPage(
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/vernkuato"))
-                            context.startActivity(intent)
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_telegram),
-                            contentDescription = null,
-                            tint = Color.Unspecified,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.about_btn_telegram_channel))
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/kuatodevprojects"))
-                            context.startActivity(intent)
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_telegram),
-                            contentDescription = null,
-                            tint = Color.Unspecified,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.about_btn_telegram_community))
-                    }
                 }
             }
 
@@ -6095,6 +6059,7 @@ fun AboutSettingsPage(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     val contributors = listOf(
+                        Triple(R.string.about_contrib_apel_title, R.string.about_contrib_apel_desc, "https://github.com/Apel100"),
                         Triple(R.string.about_contrib_vern_title, R.string.about_contrib_vern_desc, "https://github.com/KuatoDev"),
                         Triple(R.string.about_contrib_irsyad_title, R.string.about_contrib_irsyad_desc, "https://github.com/irsyadbana31"),
                         Triple(R.string.about_contrib_douglas_title, R.string.about_contrib_douglas_desc, "https://github.com/douglasmidiacerta"),

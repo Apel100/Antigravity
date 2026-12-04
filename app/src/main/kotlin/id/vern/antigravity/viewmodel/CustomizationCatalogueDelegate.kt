@@ -611,15 +611,29 @@ class CustomizationCatalogueDelegate {
                             if (!usrBinRtk.exists()) {
                                 try {
                                     onLog("Plugin", "Downloading RTK binary from release payload...", false)
-                                    val rtkUrl = URL("https://github.com/KuatoDev/antigravity-bootstrap/releases/download/core-v1/rtk")
                                     usrBinRtk.parentFile?.mkdirs()
-                                    rtkUrl.openStream().use { input ->
-                                        usrBinRtk.outputStream().use { output ->
-                                            input.copyTo(output)
+                                    var downloaded = false
+                                    var lastErr: Exception? = null
+                                    for (candidateUrl in CustomizationCatalogue.RTK_DOWNLOAD_URLS) {
+                                        try {
+                                            URL(candidateUrl).openStream().use { input ->
+                                                usrBinRtk.outputStream().use { output ->
+                                                    input.copyTo(output)
+                                                }
+                                            }
+                                            downloaded = true
+                                            break
+                                        } catch (e: Exception) {
+                                            lastErr = e
+                                            try { usrBinRtk.delete() } catch (_: Exception) {}
                                         }
                                     }
-                                    usrBinRtk.setExecutable(true, false)
-                                    onLog("Plugin", "RTK binary downloaded successfully.", false)
+                                    if (downloaded) {
+                                        usrBinRtk.setExecutable(true, false)
+                                        onLog("Plugin", "RTK binary downloaded successfully.", false)
+                                    } else {
+                                        onLog("Plugin", "Failed to download RTK: ${lastErr?.message}", true)
+                                    }
                                 } catch (e: Exception) {
                                     onLog("Plugin", "Failed to download RTK: ${e.message}", true)
                                 }

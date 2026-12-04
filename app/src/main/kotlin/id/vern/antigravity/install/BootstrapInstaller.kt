@@ -29,7 +29,9 @@ object BootstrapInstaller {
     private const val TAG = "BootstrapInstaller"
 
     private const val ASSET_GLIBC = "antigravity-glibc.zip"
-    private const val BOOTSTRAP_URL = "https://github.com/KuatoDev/antigravity-bootstrap/releases/download/core-v1/bootstrap-aarch64.zip"
+    private const val BOOTSTRAP_URL = "https://github.com/Apel100/Antigravity/releases/download/core-v1/bootstrap-aarch64.zip"
+    private const val BOOTSTRAP_FALLBACK_URL = "https://github.com/KuatoDev/antigravity-bootstrap/releases/download/core-v1/bootstrap-aarch64.zip"
+    private val BOOTSTRAP_URLS = listOf(BOOTSTRAP_URL, BOOTSTRAP_FALLBACK_URL)
     private const val BOOTSTRAP_SHA256 = "6a740663ffaca4e63cb5e485c08b150828ef07fd6325f1f2146414a2d256855c"
     private const val MARKER_FILE = ".installed"
     private const val ERROR_LOG_FILE = "bootstrap_error.log"
@@ -187,7 +189,7 @@ object BootstrapInstaller {
             }
         }
         val zipFile = File(context.cacheDir, "bootstrap-aarch64.zip")
-        downloadVerified(BOOTSTRAP_URL, BOOTSTRAP_SHA256, zipFile) { p ->
+        downloadVerified(BOOTSTRAP_URLS, BOOTSTRAP_SHA256, zipFile) { p ->
             onProgress("Downloading Linux userspace bootstrap...", p * 0.85f)
         }
         try {
@@ -198,9 +200,8 @@ object BootstrapInstaller {
         }
     }
 
-    private fun downloadVerified(url: String, expectedSha256: String, dest: File, onProgress: (Float) -> Unit) {
-        val maxAttempts = 5
-        var attempt = 0
+    private fun downloadVerified(urls: List<String>, expectedSha256: String, dest: File, onProgress: (Float) -> Unit) {
+        val maxAttemptsPerUrl = 3
         var lastException: Throwable? = null
 
         if (dest.isFile && dest.length() > 0) {
@@ -214,46 +215,49 @@ object BootstrapInstaller {
 
         dest.parentFile?.mkdirs()
 
-        while (attempt < maxAttempts) {
-            attempt++
-            try {
-                NetworkDownloader.downloadWithResume(
-                    url = url,
-                    dest = dest,
-                    maxAttempts = 1,
-                    onProgress = { bytesRead, totalBytes ->
-                        if (totalBytes > 0) {
-                            onProgress(bytesRead.toFloat() / totalBytes)
+        for (url in urls) {
+            var attempt = 0
+            while (attempt < maxAttemptsPerUrl) {
+                attempt++
+                try {
+                    NetworkDownloader.downloadWithResume(
+                        url = url,
+                        dest = dest,
+                        maxAttempts = 1,
+                        onProgress = { bytesRead, totalBytes ->
+                            if (totalBytes > 0) {
+                                onProgress(bytesRead.toFloat() / totalBytes)
+                            }
                         }
-                    }
-                )
+                    )
 
-                val actual = calculateFileSha256(dest)
-                if (actual.equals(expectedSha256, ignoreCase = true)) {
-                    onProgress(1.0f)
-                    Log.i(TAG, "Bootstrap download verified successfully on attempt $attempt")
-                    return
-                } else {
-                    Log.w(TAG, "Bootstrap checksum mismatch (got $actual, expected $expectedSha256). Deleting and retrying...")
-                    dest.delete()
-                    throw IllegalStateException("Bootstrap download failed checksum verification")
-                }
-            } catch (e: Exception) {
-                lastException = e
-                Log.w(TAG, "Bootstrap download attempt $attempt/$maxAttempts failed: ${e.message}", e)
-                if (attempt < maxAttempts) {
-                    try {
-                        Thread.sleep(attempt * 2000L)
-                    } catch (ie: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        break
+                    val actual = calculateFileSha256(dest)
+                    if (actual.equals(expectedSha256, ignoreCase = true)) {
+                        onProgress(1.0f)
+                        Log.i(TAG, "Bootstrap download verified successfully from $url on attempt $attempt")
+                        return
+                    } else {
+                        Log.w(TAG, "Bootstrap checksum mismatch from $url (got $actual, expected $expectedSha256). Deleting and retrying...")
+                        dest.delete()
+                        throw IllegalStateException("Bootstrap download failed checksum verification")
+                    }
+                } catch (e: Exception) {
+                    lastException = e
+                    Log.w(TAG, "Bootstrap download ($url) attempt $attempt/$maxAttemptsPerUrl failed: ${e.message}", e)
+                    if (attempt < maxAttemptsPerUrl) {
+                        try {
+                            Thread.sleep(attempt * 2000L)
+                        } catch (ie: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            break
+                        }
                     }
                 }
             }
+            try { dest.delete() } catch (_: Exception) {}
         }
 
-        try { dest.delete() } catch (e: Exception) {}
-        throw IllegalStateException("Failed downloading bootstrap after $maxAttempts attempts: ${lastException?.message}", lastException)
+        throw IllegalStateException("Failed downloading bootstrap from all mirrors: ${lastException?.message}", lastException)
     }
 
     private fun calculateFileSha256(file: File): String {

@@ -746,7 +746,7 @@ migrations:  {
   <div class="card">
     ${if (logoB64.isNotEmpty()) """<img src="data:image/png;base64,$logoB64" alt="Antigravity" class="logo-img">""" else ""}
     <h2>Login Authenticated</h2>
-    <p class="description">Press button to open Antigravity for Android by Vern.</p>
+    <p class="description">Press button to open Antigravity for Android.</p>
     ${if (safeEmail.isNotEmpty()) """<div class="email-badge">$safeEmail</div>""" else ""}
     <a href="antigravity://open" class="btn-open" onclick="openApp(event)">Open Antigravity</a>
   </div>
