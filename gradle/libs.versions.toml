@@ -21,7 +21,7 @@ datastore = "1.1.1"
 coroutines = "1.10.1"
 serialization = "1.7.3"
 
-retrofit = "2.11.0"
+retrofit = "3.0.0"
 firebaseBom = "33.9.0"
 room = "2.6.1"
 
