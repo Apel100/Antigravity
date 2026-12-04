@@ -716,6 +716,7 @@ object EngineExecutor {
         sessionToResume: String? = null,
         workingDir: File? = null,
         conversationId: String = DEFAULT_PROCESS_KEY,
+        promptDecorator: ((wasResumed: Boolean) -> String)? = null,
         initialPendingSteers: (() -> List<String>)? = null,
         onSteerFallback: ((List<String>) -> Unit)? = null,
         onPermissionRequest: ((PendingPermissionPrompt) -> String?)? = null,
@@ -1227,6 +1228,7 @@ object EngineExecutor {
 
             // 2. Resume or create session
             var sessionResp: JSONObject? = null
+            var wasResumedSession = false
             if (!sessionToResume.isNullOrBlank()) {
                 val resumeId = acpSession.nextRpcId.getAndIncrement()
                 sendRpc(resumeId, "session/resume", JSONObject().apply {
@@ -1237,6 +1239,7 @@ object EngineExecutor {
                 val resumed = readUntilResponse(resumeId)
                 if (resumed != null && !resumed.has("error")) {
                     sessionResp = resumed
+                    wasResumedSession = true
                     activeSessionId = resumed.optJSONObject("result")?.optString("sessionId")
                         ?.ifBlank { sessionToResume } ?: sessionToResume
                 }
@@ -1302,6 +1305,7 @@ object EngineExecutor {
             }
 
             // 4. Run prompt turn and flush any follow-ups that arrived while initializing
+            val effectiveInitialPrompt = promptDecorator?.invoke(wasResumedSession) ?: prompt
             val initialPromptId: Int
             synchronized(acpSession.stateLock) {
                 acpSession.sessionId = activeSessionId
@@ -1314,7 +1318,7 @@ object EngineExecutor {
                         put("sessionId", activeSessionId)
                         put("prompt", JSONArray().put(JSONObject().apply {
                             put("type", "text")
-                            put("text", prompt)
+                            put("text", effectiveInitialPrompt)
                         }))
                     }
                 )

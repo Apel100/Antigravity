@@ -77,6 +77,7 @@ import id.vern.antigravity.oauth.AccountManager
 import id.vern.antigravity.oauth.StoredAccount
 import id.vern.antigravity.service.CoreServerService
 import id.vern.antigravity.service.ForegroundNotification
+import id.vern.antigravity.service.ProjectContextMemoryService
 import id.vern.antigravity.util.AppLogger
 import id.vern.antigravity.util.AppUpdateState
 import id.vern.antigravity.util.UpdateChecker
@@ -180,6 +181,19 @@ data class TokenUsageStats(
 
 class AntigravityViewModel : ViewModel() {
 
+    private class ActiveTurnState(
+        var currentAssistantMsgId: String,
+        var currentTurnStartMs: Long,
+        val isShellCommand: Boolean = false,
+        val outputSb: StringBuilder = StringBuilder(),
+        var steerCount: Int = 0,
+        var hasSplitBubble: Boolean = false,
+        var needParagraphBreak: Boolean = false,
+        val pendingBeforeAcpBuffer: MutableList<String> = mutableListOf(),
+        var acpDispatchedInitialPrompt: Boolean = false,
+        val lock: Any = Any()
+    )
+
     companion object {
         const val PREFS_NAME = "antigravity_prefs"
         const val KEY_THEME_MODE = "ag_theme_mode"
@@ -220,6 +234,42 @@ class AntigravityViewModel : ViewModel() {
         const val KEY_LAST_ACTIVE_CONV_ID = "ag_last_active_conv_id"
         const val KEY_CUSTOMIZATION_TRACKING = "ag_customization_tracking"
         const val KEY_CUSTOMIZATION_LAST_CHECK = "ag_customization_last_check"
+
+        private const val EXECUTION_WAKELOCK_MS = 15 * 60 * 1000L
+        private const val DISK_CHECKPOINT_MIN_INTERVAL_MS = 5_000L
+        private const val MEMORY_CHECKPOINT_INTERVAL_MS = 15_000L
+        private const val MAX_STEP_DETAIL_CHARS = 4_096
+        private const val MAX_THOUGHT_DETAIL_CHARS = 16_384
+
+        @Volatile
+        private var activeVmRef: java.lang.ref.WeakReference<AntigravityViewModel>? = null
+
+        private val convIdToCliSessionId = java.util.concurrent.ConcurrentHashMap<String, String>()
+        private val executionWakeLock = WakeLockHolder()
+        private val activeExecutionJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+        private val executingConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        private val conversationLiveMessages = java.util.concurrent.ConcurrentHashMap<String, List<ChatMessage>>()
+        private val conversationQueuedMessages = java.util.concurrent.ConcurrentHashMap<String, List<QueuedMessage>>()
+        private val immediateSteerConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        private val stoppedByUserConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        private val activeTurnStates = java.util.concurrent.ConcurrentHashMap<String, ActiveTurnState>()
+        private val steerLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+        private val checkpointSavesInFlight = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        private val lastMemoryCheckpointMsByConv = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+        @Volatile
+        private var activePermissionPrompt: PendingPermissionPrompt? = null
+        @Volatile
+        private var permissionLatch: java.util.concurrent.CountDownLatch? = null
+        @Volatile
+        private var permissionDecision: String? = null
+
+        @Volatile
+        private var activeQuestionPrompt: PendingQuestionPrompt? = null
+        @Volatile
+        private var questionLatch: java.util.concurrent.CountDownLatch? = null
+        @Volatile
+        private var questionAnswers: Map<Int, String>? = null
     }
 
     private val projectWorkspaceDelegate = ProjectWorkspaceDelegate()
@@ -1122,6 +1172,23 @@ class AntigravityViewModel : ViewModel() {
         AntigravityApp.getApplicationScope(appContext).launch {
             try {
                 ConversationPersistence.saveMessagesForConversation(appContext, convId, snapshot)
+                val lastMemAt = lastMemoryCheckpointMsByConv[convId] ?: 0L
+                if (now - lastMemAt >= MEMORY_CHECKPOINT_INTERVAL_MS) {
+                    lastMemoryCheckpointMsByConv[convId] = now
+                    val vm = uiVm()
+                    val title = vm.conversationHistory.value.firstOrNull { it.id == convId }?.title
+                        ?: vm.conversationTitle.value
+                    val projPath = vm.conversationHistory.value.firstOrNull { it.id == convId }?.projectPath?.takeIf { it.isNotBlank() }
+                        ?: vm.workspacePath.value
+                    ProjectContextMemoryService.updateMemoryForConversation(
+                        context = appContext,
+                        convId = convId,
+                        title = title,
+                        projectPath = projPath,
+                        cliSessionId = convIdToCliSessionId[convId],
+                        messages = snapshot
+                    )
+                }
             } finally {
                 checkpointSavesInFlight.remove(convId)
             }
@@ -1245,7 +1312,9 @@ class AntigravityViewModel : ViewModel() {
         )
     }
     fun deleteConversation(context: Context, id: String) {
+        val projPath = conversationHistory.value.firstOrNull { it.id == id }?.projectPath ?: workspacePath.value
         cleanupDeletedConversationState(id)
+        ProjectContextMemoryService.removeConversationMemory(context, id, projPath)
         conversationManagerDelegate.deleteConversation(
             context = context,
             id = id,
@@ -1262,8 +1331,12 @@ class AntigravityViewModel : ViewModel() {
     }
     fun deleteCurrentConversation(context: Context) {
         val currentId = activeConversationId.value
+        val projPath = currentId?.let { id ->
+            conversationHistory.value.firstOrNull { it.id == id }?.projectPath
+        } ?: workspacePath.value
         if (currentId != null) {
             cleanupDeletedConversationState(currentId)
+            ProjectContextMemoryService.removeConversationMemory(context, currentId, projPath)
         }
         conversationManagerDelegate.deleteCurrentConversation(
             context = context,
@@ -2249,6 +2322,9 @@ class AntigravityViewModel : ViewModel() {
             val convId = activeConversationId.value
             mutableChatMessages.value = emptyList()
             if (convId != null) {
+                convIdToCliSessionId.remove(convId)
+                ConversationPersistence.removeCliSessionId(context, convId)
+                ProjectContextMemoryService.clearConversationMemory(context, convId)
                 conversationLiveMessages[convId] = emptyList()
                 saveMessagesForConversation(context, convId, emptyList())
                 conversationManagerDelegate.updateConversationHistoryDirect { list ->
@@ -2789,6 +2865,13 @@ class AntigravityViewModel : ViewModel() {
                 vm.mutableActiveWorkingStatus.value = "Working"
             }
         }
+        val existingBeforeAssistant = conversationLiveMessages[convId]
+            ?: loadMessagesForConversation(appContext, convId)
+        val priorMessagesBeforeCurrentTurn = if (existingBeforeAssistant.lastOrNull()?.role == MessageRole.USER) {
+            existingBeforeAssistant.dropLast(1)
+        } else {
+            existingBeforeAssistant
+        }
         updateConvMessages(convId) { it + initialAssistantMsg }
 
         val notification = ForegroundNotification.beginExecution(
@@ -2852,6 +2935,20 @@ class AntigravityViewModel : ViewModel() {
                     val rawCliId = uiVm().selectedModelCliId.value?.trim().orEmpty()
                     val cliId = AgyModelsService.cleanModelId(rawCliId)
                     val priorCliSession = convIdToCliSessionId[convId]
+                        ?: ConversationPersistence.loadCliSessionMap(appContext)[convId]?.also {
+                            convIdToCliSessionId[convId] = it
+                        }
+                    val convTitleForMemory = uiVm().conversationHistory.value.firstOrNull { it.id == convId }?.title
+                        ?: uiVm().conversationTitle.value
+                    val projectPathForMemory = validWsDir?.absolutePath ?: convProjectPath ?: uiVm().workspacePath.value
+                    val turnContextPrep = ProjectContextMemoryService.prepareContextForTurn(
+                        context = appContext,
+                        convId = convId,
+                        title = convTitleForMemory,
+                        projectPath = projectPathForMemory,
+                        cliSessionId = priorCliSession,
+                        priorMessages = priorMessagesBeforeCurrentTurn
+                    )
 
                     addLog("Agent", "Turn started: prompt='${prompt.take(120)}', attachments=${attachments.size}, model='${cliId.ifEmpty { "default" }}'")
                     TerminalSessionManager.ensureAgyLiveSession(autoSwitch = false)
@@ -3477,6 +3574,10 @@ class AntigravityViewModel : ViewModel() {
                         }
                     }
 
+                        val promptDecoratorForTurn: ((Boolean) -> String)? = if (currentTurn == 1) {
+                            { wasResumed -> turnContextPrep.decoratePrompt(currentPrompt, wasResumed) }
+                        } else null
+
                         exitCode = EngineExecutor.executeAgyAcpTurn(
                             context = appContext,
                             prompt = currentPrompt,
@@ -3488,6 +3589,7 @@ class AntigravityViewModel : ViewModel() {
                             sessionToResume = sessionToResume,
                             workingDir = validWsDir,
                             conversationId = convId,
+                            promptDecorator = promptDecoratorForTurn,
                             initialPendingSteers = {
                                 synchronized(turnState.lock) {
                                     turnState.acpDispatchedInitialPrompt = true
@@ -3526,7 +3628,11 @@ class AntigravityViewModel : ViewModel() {
                             onOutputLine = onAgyLine
                         ).let { acpCode ->
                             if (acpCode == EngineExecutor.ACP_UNAVAILABLE) {
-                                EngineExecutor.executeAgy(appContext, args, workingDir = validWsDir, conversationId = convId, onOutputLine = onAgyLine)
+                                val fallbackPrompt = promptDecoratorForTurn?.invoke(false) ?: currentPrompt
+                                val cliArgs = args.toMutableList().apply {
+                                    if (isNotEmpty()) set(lastIndex, fallbackPrompt)
+                                }
+                                EngineExecutor.executeAgy(appContext, cliArgs, workingDir = validWsDir, conversationId = convId, onOutputLine = onAgyLine)
                             } else acpCode
                         }
 
@@ -3803,6 +3909,16 @@ class AntigravityViewModel : ViewModel() {
                     }
                     vm.saveConversationHistory(appContext)
                     saveMessagesForConversation(appContext, convId, currentList)
+                    val convTitle = vm.conversationHistory.value.firstOrNull { it.id == convId }?.title ?: vm.conversationTitle.value
+                    val projPath = validWsDir?.absolutePath ?: convProjectPath ?: vm.workspacePath.value
+                    ProjectContextMemoryService.updateMemoryForConversation(
+                        context = appContext,
+                        convId = convId,
+                        title = convTitle,
+                        projectPath = projPath,
+                        cliSessionId = convIdToCliSessionId[convId],
+                        messages = currentList
+                    )
                 }
                 if (!wasStoppedByUser) {
                     vm.processNextQueuedMessage(appContext, convId)
@@ -3822,7 +3938,8 @@ class AntigravityViewModel : ViewModel() {
         userPrompt: String,
         assistantResponse: String
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
+        val appContext = context.applicationContext ?: context
+        AntigravityApp.getApplicationScope(appContext).launch(Dispatchers.IO) {
             try {
                 val generated = ConversationTitleGenerator.generateContextualTitle(
                     context = context,
@@ -3969,53 +4086,4 @@ class AntigravityViewModel : ViewModel() {
 
     fun extractAssistantResponseFromCliTranscript(context: Context, cliConvId: String?): String? =
         TranscriptTurnParser.parseTranscriptTurn(context, cliConvId).assistantResponse
-
-    private class ActiveTurnState(
-        var currentAssistantMsgId: String,
-        var currentTurnStartMs: Long,
-        val isShellCommand: Boolean = false,
-        val outputSb: StringBuilder = StringBuilder(),
-        var steerCount: Int = 0,
-        var hasSplitBubble: Boolean = false,
-        var needParagraphBreak: Boolean = false,
-        val pendingBeforeAcpBuffer: MutableList<String> = mutableListOf(),
-        var acpDispatchedInitialPrompt: Boolean = false,
-        val lock: Any = Any()
-    )
-
-    companion object {
-        private const val EXECUTION_WAKELOCK_MS = 15 * 60 * 1000L
-        private const val DISK_CHECKPOINT_MIN_INTERVAL_MS = 5_000L
-        private const val MAX_STEP_DETAIL_CHARS = 4_096
-        private const val MAX_THOUGHT_DETAIL_CHARS = 16_384
-
-        @Volatile
-        private var activeVmRef: java.lang.ref.WeakReference<AntigravityViewModel>? = null
-
-        private val convIdToCliSessionId = java.util.concurrent.ConcurrentHashMap<String, String>()
-        private val executionWakeLock = WakeLockHolder()
-        private val activeExecutionJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
-        private val executingConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
-        private val conversationLiveMessages = java.util.concurrent.ConcurrentHashMap<String, List<ChatMessage>>()
-        private val conversationQueuedMessages = java.util.concurrent.ConcurrentHashMap<String, List<QueuedMessage>>()
-        private val immediateSteerConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
-        private val stoppedByUserConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
-        private val activeTurnStates = java.util.concurrent.ConcurrentHashMap<String, ActiveTurnState>()
-        private val steerLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
-        private val checkpointSavesInFlight = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
-
-        @Volatile
-        private var activePermissionPrompt: PendingPermissionPrompt? = null
-        @Volatile
-        private var permissionLatch: java.util.concurrent.CountDownLatch? = null
-        @Volatile
-        private var permissionDecision: String? = null
-
-        @Volatile
-        private var activeQuestionPrompt: PendingQuestionPrompt? = null
-        @Volatile
-        private var questionLatch: java.util.concurrent.CountDownLatch? = null
-        @Volatile
-        private var questionAnswers: Map<Int, String>? = null
-    }
 }
