@@ -289,7 +289,6 @@ fun ChatBubble(
                         }
                     }
 
-                    val toastCopiedMsg = stringResource(R.string.chat_toast_copied)
                     Row(
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically,
@@ -330,30 +329,10 @@ fun ChatBubble(
                             Spacer(modifier = Modifier.width(6.dp))
                         }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.chat_btn_copy), message.content))
-                                    Toast.makeText(context, toastCopiedMsg, Toast.LENGTH_SHORT).show()
-                                }
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ContentCopy,
-                                contentDescription = stringResource(R.string.chat_btn_copy),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = stringResource(R.string.chat_btn_copy),
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                            )
-                        }
+                        CompactCopyButton(
+                            text = message.content,
+                            clipLabel = stringResource(R.string.chat_btn_copy)
+                        )
                     }
                 }
             }
@@ -463,35 +442,51 @@ fun ChatBubble(
                                 )
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .clickable { thoughtExpanded = !thoughtExpanded }
-                                        .padding(vertical = 3.dp)
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    if (isSending) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(10.dp),
-                                            strokeWidth = 1.5.dp,
-                                            color = AntigravityBlue
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable(enabled = !thoughtDetail.isNullOrBlank()) {
+                                                thoughtExpanded = !thoughtExpanded
+                                            }
+                                            .padding(vertical = 3.dp)
+                                    ) {
+                                        if (isSending) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(10.dp),
+                                                strokeWidth = 1.5.dp,
+                                                color = AntigravityBlue
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                        }
+                                        Text(
+                                            text = thoughtTitleText,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontSize = 11.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                            )
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                        if (!thoughtDetail.isNullOrBlank()) {
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Icon(
+                                                imageVector = Icons.Default.KeyboardArrowDown,
+                                                contentDescription = stringResource(R.string.chat_expand_collapse),
+                                                modifier = Modifier
+                                                    .size(13.dp)
+                                                    .rotate(rot),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                            )
+                                        }
                                     }
-                                    Text(
-                                        text = thoughtTitleText,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontSize = 11.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
-                                        )
-                                    )
                                     if (!thoughtDetail.isNullOrBlank()) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Icon(
-                                            imageVector = Icons.Default.KeyboardArrowDown,
-                                            contentDescription = stringResource(R.string.chat_expand_collapse),
-                                            modifier = Modifier
-                                                .size(13.dp)
-                                                .rotate(rot),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        CompactCopyButton(
+                                            text = thoughtDetail,
+                                            clipLabel = stringResource(R.string.chat_thought_process)
                                         )
                                     }
                                 }
@@ -660,38 +655,54 @@ fun ChatBubble(
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable {
-                                    if (!liveThinking.isNullOrBlank()) {
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = if (!liveThinking.isNullOrBlank() && isLiveThinkingOpen) {
+                                Modifier.fillMaxWidth()
+                            } else {
+                                Modifier
+                            }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(enabled = !liveThinking.isNullOrBlank()) {
                                         isLiveThinkingOpen = !isLiveThinkingOpen
                                     }
+                                    .padding(vertical = 2.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 2.dp,
+                                    color = AntigravityBlue
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.chat_agent_thinking),
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (!liveThinking.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = stringResource(R.string.chat_expand_collapse),
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .rotate(rot),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                    )
                                 }
-                                .padding(vertical = 2.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(13.dp),
-                                strokeWidth = 2.dp,
-                                color = AntigravityBlue
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.chat_agent_thinking),
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            }
                             if (!liveThinking.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Icon(
-                                    imageVector = Icons.Default.KeyboardArrowDown,
-                                    contentDescription = stringResource(R.string.chat_expand_collapse),
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .rotate(rot),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                CompactCopyButton(
+                                    text = liveThinking,
+                                    clipLabel = stringResource(R.string.chat_thought_process)
                                 )
                             }
                         }
@@ -752,37 +763,16 @@ fun ChatBubble(
                             selectable = message.status == MessageStatus.SENT
                         )
 
-                        val toastCopiedMsg = stringResource(R.string.chat_toast_copied)
                         Row(
                             horizontalArrangement = Arrangement.End,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        clipboard.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.chat_assistant_response), message.content))
-                                        Toast.makeText(context, toastCopiedMsg, Toast.LENGTH_SHORT).show()
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ContentCopy,
-                                    contentDescription = stringResource(R.string.chat_btn_copy),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = stringResource(R.string.chat_btn_copy),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                                )
-                            }
+                            CompactCopyButton(
+                                text = message.content,
+                                clipLabel = stringResource(R.string.chat_assistant_response)
+                            )
                         }
                     }
                 }
@@ -1153,36 +1143,55 @@ fun AgentExecutionStepsView(
                         else -> stringResource(R.string.chat_thought_process)
                     }
                     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                        val stepThoughtText = step.detail
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable { isThoughtOpen = !isThoughtOpen }
-                                .padding(vertical = 2.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            if (!step.isCompleted) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(10.dp),
-                                    strokeWidth = 1.5.dp,
-                                    color = AntigravityBlue
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                            }
-                            Text(
-                                text = stepThoughtTitle,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.Default.KeyboardArrowDown,
-                                contentDescription = null,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
-                                    .size(13.dp)
-                                    .rotate(rot),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                            )
+                                    .weight(1f, fill = false)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable(enabled = !stepThoughtText.isNullOrBlank()) {
+                                        isThoughtOpen = !isThoughtOpen
+                                    }
+                                    .padding(vertical = 2.dp)
+                            ) {
+                                if (!step.isCompleted) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(10.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = AntigravityBlue
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                Text(
+                                    text = stepThoughtTitle,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                                )
+                                if (!stepThoughtText.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = stringResource(R.string.chat_expand_collapse),
+                                        modifier = Modifier
+                                            .size(13.dp)
+                                            .rotate(rot),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                    )
+                                }
+                            }
+                            if (!stepThoughtText.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                CompactCopyButton(
+                                    text = stepThoughtText,
+                                    clipLabel = stringResource(R.string.chat_thought_process)
+                                )
+                            }
                         }
                         AnimatedVisibility(
                             visible = isThoughtOpen && !step.detail.isNullOrBlank(),
@@ -1561,6 +1570,42 @@ private fun PromptTogglePill(
             modifier = Modifier
                 .size(15.dp)
                 .rotate(chevronRotation)
+        )
+    }
+}
+
+/** Compact Copy pill button shared across message bubbles and thinking headers. */
+@Composable
+private fun CompactCopyButton(
+    text: String,
+    clipLabel: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val toastCopiedMsg = stringResource(R.string.chat_toast_copied)
+    val copyLabel = stringResource(R.string.chat_btn_copy)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText(clipLabel, text))
+                Toast.makeText(context, toastCopiedMsg, Toast.LENGTH_SHORT).show()
+            }
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Default.ContentCopy,
+            contentDescription = copyLabel,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            modifier = Modifier.size(13.dp)
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+            text = copyLabel,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
         )
     }
 }
