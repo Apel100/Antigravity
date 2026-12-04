@@ -48,7 +48,7 @@ jobs:
         run: ./gradlew assembleRelease --stacktrace
 
       - name: Upload Release APK Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Antigravity-Release-APK
           path: app/build/outputs/apk/release/*.apk
