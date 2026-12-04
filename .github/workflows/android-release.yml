@@ -3,6 +3,8 @@ name: Android Release Build
 on:
   push:
     branches: [ main, beta ]
+  pull_request:
+    branches: [ main ]
   workflow_dispatch:
 
 concurrency:
