@@ -10,7 +10,10 @@ import id.vern.antigravity.data.QuestionOptionItem
 import id.vern.antigravity.install.BootstrapInstaller
 import id.vern.antigravity.oauth.OAuthManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
@@ -410,6 +413,9 @@ object EngineExecutor {
     }
 
     private const val DEFAULT_PROCESS_KEY = "defaultProcessKey"
+    internal const val INTERNAL_QUERY_PREFIX = "models_query_"
+    private const val MAX_THOUGHT_BUFFER_CHARS = 32_768
+    private const val MAX_RESPONSE_BUFFER_CHARS = 524_288
     private val activeAgyProcesses = java.util.concurrent.ConcurrentHashMap<String, Process>()
     private val activeAcpSessions = java.util.concurrent.ConcurrentHashMap<String, AcpTurnSession>()
 
@@ -478,7 +484,15 @@ object EngineExecutor {
         return if (conversationId != null) {
             activeAgyProcesses.containsKey(conversationId)
         } else {
-            activeAgyProcesses.isNotEmpty()
+            activeAgyProcesses.keys.any { !it.startsWith(INTERNAL_QUERY_PREFIX) }
+        }
+    }
+
+    fun stopUserAgyProcesses() {
+        val keys = activeAgyProcesses.keys.filter { !it.startsWith(INTERNAL_QUERY_PREFIX) } +
+            activeAcpSessions.keys.filter { !it.startsWith(INTERNAL_QUERY_PREFIX) }
+        for (key in keys.distinct()) {
+            stopAgyProcess(key)
         }
     }
 
@@ -562,7 +576,8 @@ object EngineExecutor {
         val p = if (conversationId != null) {
             activeAgyProcesses[conversationId]
         } else {
-            activeAgyProcesses[DEFAULT_PROCESS_KEY] ?: activeAgyProcesses.values.firstOrNull()
+            activeAgyProcesses[DEFAULT_PROCESS_KEY]
+                ?: activeAgyProcesses.entries.firstOrNull { !it.key.startsWith(INTERNAL_QUERY_PREFIX) }?.value
         } ?: return false
         return try {
             p.outputStream.write((input.trim() + "\n").toByteArray(Charsets.UTF_8))
@@ -933,6 +948,10 @@ object EngineExecutor {
             }
         }
         activeAcpSessions[conversationId] = acpSession
+        var promptCompletedCleanly = false
+        val cancelRegistration = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) stopAgyProcess(conversationId)
+        }
 
         return@withContext try {
             fun sendRpc(id: Int, method: String, params: JSONObject) {
@@ -1093,6 +1112,9 @@ object EngineExecutor {
                                 if (chunk.isNotEmpty()) {
                                     if (thoughtStartMs == 0L) thoughtStartMs = System.currentTimeMillis()
                                     thoughtSb.append(chunk)
+                                    if (thoughtSb.length > MAX_THOUGHT_BUFFER_CHARS) {
+                                        thoughtSb.delete(0, thoughtSb.length - MAX_THOUGHT_BUFFER_CHARS)
+                                    }
                                     val durSec = ((System.currentTimeMillis() - thoughtStartMs) / 1000L).toInt().coerceAtLeast(1)
                                     val stepObj = JSONObject().apply {
                                         put("step_type", "thought")
@@ -1151,6 +1173,9 @@ object EngineExecutor {
                                 val chunk = upd.optJSONObject("content")?.optString("text", "") ?: ""
                                 if (chunk.isNotEmpty()) {
                                     responseSb.append(chunk)
+                                    if (responseSb.length > MAX_RESPONSE_BUFFER_CHARS) {
+                                        responseSb.delete(0, responseSb.length - MAX_RESPONSE_BUFFER_CHARS)
+                                    }
                                     val stepObj = JSONObject().apply {
                                         put("step_type", "agent_response")
                                         put("state", "ACTIVE")
@@ -1323,6 +1348,7 @@ object EngineExecutor {
                 return@withContext 1
             }
 
+            promptCompletedCleanly = true
             onOutputLine(JSONObject().apply {
                 put("event", "result")
                 put("conversation_id", activeSessionId)
@@ -1335,6 +1361,7 @@ object EngineExecutor {
         } catch (_: Exception) {
             if (activeSessionId.isBlank()) ACP_UNAVAILABLE else -1
         } finally {
+            cancelRegistration?.dispose()
             synchronized(acpSession.stateLock) {
                 acpSession.phase = AcpTurnPhase.CLOSING
                 if (acpSession.pendingPromptsBeforeReady.isNotEmpty()) {
@@ -1345,7 +1372,12 @@ object EngineExecutor {
             }
             activeAcpSessions.remove(conversationId, acpSession)
             try { process.outputStream.close() } catch (_: Exception) {}
-            try { process.destroy() } catch (_: Exception) {}
+            if (promptCompletedCleanly) {
+                try { process.waitFor(1500, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+            }
+            if (process.isAlive) {
+                try { process.destroy() } catch (_: Exception) {}
+            }
             try { stderrThread.join(500) } catch (_: Exception) {}
             activeAgyProcesses.remove(conversationId, process)
         }

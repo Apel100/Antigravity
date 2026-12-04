@@ -13,11 +13,66 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 object ConversationPersistence {
     private const val PREFS_NAME = "antigravity_prefs"
     private const val KEY_CONVERSATION_HISTORY = "ag_conversation_history"
     private const val KEY_LAST_ACTIVE_CONV_ID = "ag_last_active_conv_id"
+    private const val KEY_CLI_SESSION_MAP = "ag_cli_session_map"
+    private val cliSessionMapLock = Any()
+    private val saveLocks = ConcurrentHashMap<String, Any>()
+
+    fun loadCliSessionMap(context: Context): Map<String, String> = synchronized(cliSessionMapLock) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_CLI_SESSION_MAP, null) ?: return emptyMap()
+        val result = mutableMapOf<String, String>()
+        try {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val convId = keys.next()
+                val cliSessionId = obj.optString(convId).trim()
+                if (convId.isNotBlank() && cliSessionId.isNotBlank()) {
+                    result[convId] = cliSessionId
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("ConversationPersistence", "Failed loading CLI session map: ${e.message}")
+        }
+        result
+    }
+
+    fun saveCliSessionId(context: Context, conversationId: String, cliSessionId: String) {
+        if (conversationId.isBlank() || cliSessionId.isBlank()) return
+        synchronized(cliSessionMapLock) {
+            try {
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val raw = prefs.getString(KEY_CLI_SESSION_MAP, null)
+                val obj = if (!raw.isNullOrBlank()) runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject() else JSONObject()
+                if (obj.optString(conversationId) == cliSessionId) return
+                obj.put(conversationId, cliSessionId)
+                prefs.edit().putString(KEY_CLI_SESSION_MAP, obj.toString()).apply()
+            } catch (e: Exception) {
+                Log.w("ConversationPersistence", "Failed saving CLI session mapping: ${e.message}")
+            }
+        }
+    }
+
+    fun removeCliSessionId(context: Context, conversationId: String) {
+        if (conversationId.isBlank()) return
+        synchronized(cliSessionMapLock) {
+            try {
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val raw = prefs.getString(KEY_CLI_SESSION_MAP, null) ?: return
+                val obj = JSONObject(raw)
+                if (obj.has(conversationId)) {
+                    obj.remove(conversationId)
+                    prefs.edit().putString(KEY_CLI_SESSION_MAP, obj.toString()).apply()
+                }
+            } catch (_: Exception) {}
+        }
+    }
 
     fun saveConversationHistory(context: Context, history: List<ConversationSummary>) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -76,66 +131,75 @@ object ConversationPersistence {
     }
 
     fun saveMessagesForConversation(context: Context, conversationId: String, messages: List<ChatMessage>) {
-        try {
-            val convDir = File(context.filesDir, "conversations").apply { mkdirs() }
-            val file = File(convDir, "$conversationId.json")
-            val array = JSONArray()
-            for (msg in messages) {
-                val obj = JSONObject().apply {
-                    put("id", msg.id)
-                    put("role", msg.role.name)
-                    put("content", msg.content)
-                    put("timestamp", msg.timestamp)
-                    put("status", msg.status.name)
-                    if (msg.thinking != null) put("thinking", msg.thinking)
-                    if (msg.commandRun != null) put("commandRun", msg.commandRun)
-                    if (msg.commandOutput != null) put("commandOutput", msg.commandOutput)
-                    if (msg.codeBlocks.isNotEmpty()) {
-                        val blocksArr = JSONArray()
-                        msg.codeBlocks.forEach { blocksArr.put(it) }
-                        put("codeBlocks", blocksArr)
-                    }
-                    if (msg.attachments.isNotEmpty()) {
-                        val attArr = JSONArray()
-                        for (att in msg.attachments) {
-                            val attObj = JSONObject().apply {
-                                put("id", att.id)
-                                put("uri", att.uri.toString())
-                                put("name", att.name)
-                                put("sizeBytes", att.sizeBytes)
-                                put("mimeType", att.mimeType)
-                                if (att.localPath != null) put("localPath", att.localPath)
-                            }
-                            attArr.put(attObj)
+        val lock = saveLocks.computeIfAbsent(conversationId) { Any() }
+        synchronized(lock) {
+            try {
+                val convDir = File(context.filesDir, "conversations").apply { mkdirs() }
+                val file = File(convDir, "$conversationId.json")
+                val tmpFile = File(convDir, "$conversationId.json.tmp")
+                val array = JSONArray()
+                for (msg in messages) {
+                    val obj = JSONObject().apply {
+                        put("id", msg.id)
+                        put("role", msg.role.name)
+                        put("content", msg.content)
+                        put("timestamp", msg.timestamp)
+                        put("status", msg.status.name)
+                        if (msg.thinking != null) put("thinking", msg.thinking)
+                        if (msg.commandRun != null) put("commandRun", msg.commandRun)
+                        if (msg.commandOutput != null) put("commandOutput", msg.commandOutput)
+                        if (msg.codeBlocks.isNotEmpty()) {
+                            val blocksArr = JSONArray()
+                            msg.codeBlocks.forEach { blocksArr.put(it) }
+                            put("codeBlocks", blocksArr)
                         }
-                        put("attachments", attArr)
-                    }
-                    if (msg.durationText != null) put("durationText", msg.durationText)
-                    if (msg.actionSummary != null) put("actionSummary", msg.actionSummary)
-                    if (msg.steps.isNotEmpty()) {
-                        val stepsArr = JSONArray()
-                        for (s in msg.steps) {
-                            val sObj = JSONObject().apply {
-                                put("id", s.id)
-                                put("kind", s.kind.name)
-                                put("title", s.title)
-                                if (s.detail != null) put("detail", s.detail)
-                                if (s.lines != null) put("lines", s.lines)
-                                if (s.diff != null) put("diff", s.diff)
-                                if (s.durationSeconds != null) put("durationSeconds", s.durationSeconds)
-                                put("isCompleted", s.isCompleted)
-                                if (s.filePath != null) put("filePath", s.filePath)
+                        if (msg.attachments.isNotEmpty()) {
+                            val attArr = JSONArray()
+                            for (att in msg.attachments) {
+                                val attObj = JSONObject().apply {
+                                    put("id", att.id)
+                                    put("uri", att.uri.toString())
+                                    put("name", att.name)
+                                    put("sizeBytes", att.sizeBytes)
+                                    put("mimeType", att.mimeType)
+                                    if (att.localPath != null) put("localPath", att.localPath)
+                                }
+                                attArr.put(attObj)
                             }
-                            stepsArr.put(sObj)
+                            put("attachments", attArr)
                         }
-                        put("steps", stepsArr)
+                        if (msg.durationText != null) put("durationText", msg.durationText)
+                        if (msg.actionSummary != null) put("actionSummary", msg.actionSummary)
+                        if (msg.steps.isNotEmpty()) {
+                            val stepsArr = JSONArray()
+                            for (s in msg.steps) {
+                                val sObj = JSONObject().apply {
+                                    put("id", s.id)
+                                    put("kind", s.kind.name)
+                                    put("title", s.title)
+                                    if (s.detail != null) put("detail", s.detail)
+                                    if (s.lines != null) put("lines", s.lines)
+                                    if (s.diff != null) put("diff", s.diff)
+                                    if (s.durationSeconds != null) put("durationSeconds", s.durationSeconds)
+                                    put("isCompleted", s.isCompleted)
+                                    if (s.filePath != null) put("filePath", s.filePath)
+                                }
+                                stepsArr.put(sObj)
+                            }
+                            put("steps", stepsArr)
+                        }
                     }
+                    array.put(obj)
                 }
-                array.put(obj)
+                val serialized = array.toString()
+                tmpFile.writeText(serialized)
+                if (!tmpFile.renameTo(file)) {
+                    file.writeText(serialized)
+                    tmpFile.delete()
+                }
+            } catch (e: Exception) {
+                Log.w("ConversationPersistence", "Failed saving messages for conversation $conversationId: ${e.message}")
             }
-            file.writeText(array.toString())
-        } catch (e: Exception) {
-            Log.w("ConversationPersistence", "Failed saving messages for conversation $conversationId: ${e.message}")
         }
     }
 
@@ -229,9 +293,16 @@ object ConversationPersistence {
     }
 
     fun deleteConversationFile(context: Context, conversationId: String) {
-        try {
-            val file = File(File(context.filesDir, "conversations"), "$conversationId.json")
-            if (file.exists()) file.delete()
-        } catch (e: Exception) {}
+        val lock = saveLocks.computeIfAbsent(conversationId) { Any() }
+        synchronized(lock) {
+            try {
+                val convDir = File(context.filesDir, "conversations")
+                val file = File(convDir, "$conversationId.json")
+                val tmpFile = File(convDir, "$conversationId.json.tmp")
+                if (file.exists()) file.delete()
+                if (tmpFile.exists()) tmpFile.delete()
+            } catch (_: Exception) {}
+        }
+        removeCliSessionId(context, conversationId)
     }
 }

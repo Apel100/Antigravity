@@ -84,6 +84,7 @@ import android.content.pm.PackageManager
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -348,9 +349,8 @@ class AntigravityViewModel : ViewModel() {
 
     fun clearGitDiffCache() = gitStatusDelegate.clearDiffCache()
 
-    private val convIdToCliSessionId = java.util.concurrent.ConcurrentHashMap<String, String>()
-
     init {
+        activeVmRef = java.lang.ref.WeakReference(this)
         AppLogger.setHandler { tag, message, isError ->
             val entry = ExecutionLogEntry(
                 tag = tag,
@@ -577,15 +577,11 @@ class AntigravityViewModel : ViewModel() {
     private val mutableIsRemoteControlBusy = MutableStateFlow(false)
     val isRemoteControlBusy: StateFlow<Boolean> = mutableIsRemoteControlBusy.asStateFlow()
 
-    private val mutablePendingPermissionPrompt = MutableStateFlow<PendingPermissionPrompt?>(null)
+    private val mutablePendingPermissionPrompt = MutableStateFlow<PendingPermissionPrompt?>(activePermissionPrompt)
     val pendingPermissionPrompt: StateFlow<PendingPermissionPrompt?> = mutablePendingPermissionPrompt.asStateFlow()
-    private var permissionLatch: java.util.concurrent.CountDownLatch? = null
-    private var permissionDecision: String? = null
 
-    private val mutablePendingQuestionPrompt = MutableStateFlow<PendingQuestionPrompt?>(null)
+    private val mutablePendingQuestionPrompt = MutableStateFlow<PendingQuestionPrompt?>(activeQuestionPrompt)
     val pendingQuestionPrompt: StateFlow<PendingQuestionPrompt?> = mutablePendingQuestionPrompt.asStateFlow()
-    private var questionLatch: java.util.concurrent.CountDownLatch? = null
-    private var questionAnswers: Map<Int, String>? = null
 
     private val mutableArtifactComments = MutableStateFlow<Map<String, List<ArtifactComment>>>(emptyMap())
     val artifactComments: StateFlow<Map<String, List<ArtifactComment>>> = mutableArtifactComments.asStateFlow()
@@ -607,6 +603,10 @@ class AntigravityViewModel : ViewModel() {
     val gitWorktrees: StateFlow<List<String>> = gitStatusDelegate.worktrees
 
     fun loadPreferences(context: Context) {
+        val loadedCliMap = ConversationPersistence.loadCliSessionMap(context)
+        if (loadedCliMap.isNotEmpty()) {
+            convIdToCliSessionId.putAll(loadedCliMap)
+        }
         settingsPreferencesDelegate.loadPreferences(
             context = context,
             onCliModelsDecoded = { mutableCliModels.value = it },
@@ -697,14 +697,18 @@ class AntigravityViewModel : ViewModel() {
 
     fun resolvePermissionPrompt(optionId: String?) {
         permissionDecision = optionId
+        activePermissionPrompt = null
         mutablePendingPermissionPrompt.value = null
+        uiVm().mutablePendingPermissionPrompt.value = null
         permissionLatch?.countDown()
         permissionLatch = null
     }
 
     fun resolveQuestionPrompt(answers: Map<Int, String>?) {
         questionAnswers = answers
+        activeQuestionPrompt = null
         mutablePendingQuestionPrompt.value = null
+        uiVm().mutablePendingQuestionPrompt.value = null
         questionLatch?.countDown()
         questionLatch = null
     }
@@ -1042,17 +1046,122 @@ class AntigravityViewModel : ViewModel() {
     fun createProjectFolder(context: Context, name: String, targetBase: File? = null): File? = projectWorkspaceDelegate.createProjectFolder(context, name, targetBase, ::addLog)
     fun setWorkspacePath(context: Context, path: String) = projectWorkspaceDelegate.setWorkspacePath(context, path, ::addLog)
 
+    private fun uiVm(): AntigravityViewModel = activeVmRef?.get() ?: this
+
+    private fun truncateStepDetail(raw: String?, maxChars: Int = MAX_STEP_DETAIL_CHARS): String? {
+        if (raw.isNullOrEmpty() || raw.length <= maxChars) return raw
+        val headChars = (maxChars / 4).coerceAtLeast(256)
+        val tailChars = (maxChars - headChars - 64).coerceAtLeast(512)
+        return buildString(maxChars) {
+            append(raw, 0, headChars)
+            append("\n… [")
+            append(raw.length - headChars - tailChars)
+            append(" chars truncated] …\n")
+            append(raw, raw.length - tailChars, raw.length)
+        }
+    }
+
+    private fun normalizeInterruptedMessages(convId: String, messages: List<ChatMessage>): Pair<List<ChatMessage>, Boolean> {
+        if (isConversationExecuting(convId) || messages.isEmpty()) return messages to false
+        var changed = false
+        val normalized = messages.map { msg ->
+            if (msg.role == MessageRole.ASSISTANT && msg.status == MessageStatus.SENDING) {
+                changed = true
+                val finalizedSteps = msg.steps.map { step ->
+                    if (!step.isCompleted) step.copy(isCompleted = true) else step
+                }
+                val suffix = "\n\n*[Interrupted before completion — send a follow-up to continue]*"
+                val recoveredContent = when {
+                    msg.content.isNotBlank() && !msg.content.contains("Interrupted before completion") ->
+                        msg.content.trimEnd() + suffix
+                    msg.content.isBlank() && finalizedSteps.isNotEmpty() ->
+                        "*[Task interrupted after ${finalizedSteps.size} step(s) — send \"continue\" to resume]*"
+                    msg.content.isBlank() ->
+                        "*[Task interrupted before output — send a follow-up to resume]*"
+                    else -> msg.content
+                }
+                msg.copy(
+                    status = MessageStatus.SENT,
+                    content = recoveredContent,
+                    steps = finalizedSteps,
+                    thinking = null
+                )
+            } else {
+                msg
+            }
+        }
+        return (if (changed) normalized else messages) to changed
+    }
+
+    private fun resolveLoadedMessages(context: Context, convId: String, diskMessages: List<ChatMessage>): List<ChatMessage> {
+        val live = conversationLiveMessages[convId]
+        if (live != null && isConversationExecuting(convId)) return live
+        val source = live ?: diskMessages
+        val (normalized, changed) = normalizeInterruptedMessages(convId, source)
+        if (changed) {
+            saveMessagesForConversation(context, convId, normalized)
+        }
+        return normalized
+    }
+
+    private fun maybeSaveExecutionCheckpoint(
+        appContext: Context,
+        convId: String,
+        lastSavedMs: Long,
+        minIntervalMs: Long = DISK_CHECKPOINT_MIN_INTERVAL_MS
+    ): Long {
+        val now = System.currentTimeMillis()
+        if (now - lastSavedMs < minIntervalMs) return lastSavedMs
+        executionWakeLock.renewIfHeld(appContext, EXECUTION_WAKELOCK_MS)
+        if (checkpointSavesInFlight.putIfAbsent(convId, true) != null) return lastSavedMs
+        val snapshot = conversationLiveMessages[convId]?.toList()
+        if (snapshot.isNullOrEmpty()) {
+            checkpointSavesInFlight.remove(convId)
+            return lastSavedMs
+        }
+        AntigravityApp.getApplicationScope(appContext).launch {
+            try {
+                ConversationPersistence.saveMessagesForConversation(appContext, convId, snapshot)
+            } finally {
+                checkpointSavesInFlight.remove(convId)
+            }
+        }
+        return now
+    }
+
     fun saveConversationHistory(context: Context) = conversationManagerDelegate.saveConversationHistory(context)
     fun saveLastActiveConversationId(context: Context, id: String?) = conversationManagerDelegate.saveLastActiveConversationId(context, id)
-    fun saveMessagesForConversation(context: Context, conversationId: String, messages: List<ChatMessage>) =
-        conversationManagerDelegate.saveMessagesForConversation(context, conversationId, messages, viewModelScope)
+    fun saveMessagesForConversation(context: Context, conversationId: String, messages: List<ChatMessage>) {
+        val appContext = context.applicationContext ?: context
+        conversationManagerDelegate.saveMessagesForConversation(
+            appContext,
+            conversationId,
+            messages,
+            AntigravityApp.getApplicationScope(appContext)
+        )
+    }
     fun loadMessagesForConversation(context: Context, conversationId: String): List<ChatMessage> =
-        conversationManagerDelegate.loadMessagesForConversation(context, conversationId)
+        resolveLoadedMessages(
+            context,
+            conversationId,
+            conversationManagerDelegate.loadMessagesForConversation(context, conversationId)
+        )
     fun loadConversationHistory(context: Context) =
         conversationManagerDelegate.loadConversationHistory(
             context = context,
             onWorkspaceChange = { setWorkspacePath(context, it) },
-            onMessagesLoaded = { mutableChatMessages.value = it }
+            onMessagesLoaded = { diskMessages ->
+                val activeId = activeConversationId.value
+                val resolved = if (activeId != null) resolveLoadedMessages(context, activeId, diskMessages) else diskMessages
+                if (activeId != null) {
+                    conversationLiveMessages[activeId] = resolved
+                }
+                mutableChatMessages.value = resolved
+                val executing = isConversationExecuting(activeId)
+                mutableIsExecuting.value = executing
+                mutableActiveWorkingStatus.value = if (executing) "Working" else null
+                refreshActiveQueuedMessages()
+            }
         )
     fun startNewConversation(context: Context? = null, projectPath: String? = workspacePath.value) {
         activeConversationId.value?.let { prevId ->
@@ -1088,8 +1197,7 @@ class AntigravityViewModel : ViewModel() {
             scope = viewModelScope,
             onWorkspaceChange = { setWorkspacePath(context, it) },
             onMessagesLoaded = { diskMessages ->
-                val live = conversationLiveMessages[summary.id]
-                val resolved = if (live != null && isConversationExecuting(summary.id)) live else diskMessages
+                val resolved = resolveLoadedMessages(context, summary.id, diskMessages)
                 conversationLiveMessages[summary.id] = resolved
                 mutableChatMessages.value = resolved
                 mutableIsExecuting.value = isConversationExecuting(summary.id)
@@ -2326,29 +2434,6 @@ class AntigravityViewModel : ViewModel() {
         executeAiTurn(context, effectiveContent, convId, currentAttachments, autoTitleSeed)
     }
 
-    private class ActiveTurnState(
-        var currentAssistantMsgId: String,
-        var currentTurnStartMs: Long,
-        val isShellCommand: Boolean = false,
-        val outputSb: StringBuilder = StringBuilder(),
-        var steerCount: Int = 0,
-        var hasSplitBubble: Boolean = false,
-        var needParagraphBreak: Boolean = false,
-        val pendingBeforeAcpBuffer: MutableList<String> = mutableListOf(),
-        var acpDispatchedInitialPrompt: Boolean = false,
-        val lock: Any = Any()
-    )
-
-    private val executionWakeLock = WakeLockHolder()
-    private val activeExecutionJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
-    private val executingConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
-    private val conversationLiveMessages = java.util.concurrent.ConcurrentHashMap<String, List<ChatMessage>>()
-    private val conversationQueuedMessages = java.util.concurrent.ConcurrentHashMap<String, List<QueuedMessage>>()
-    private val immediateSteerConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
-    private val stoppedByUserConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
-    private val activeTurnStates = java.util.concurrent.ConcurrentHashMap<String, ActiveTurnState>()
-    private val steerLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
-
     private fun stageAttachmentsAndBuildPrompt(
         context: Context,
         convId: String,
@@ -2416,14 +2501,14 @@ class AntigravityViewModel : ViewModel() {
         attachments: List<AttachedFile>
     ) {
         if (content.isBlank() && attachments.isEmpty()) return
-        val appContext = context.applicationContext
+        val appContext = context.applicationContext ?: context
         val effectiveContent = if (content.isBlank() && attachments.isNotEmpty()) {
             appContext.getString(R.string.chat_attached_files_prompt)
         } else {
             content
         }
         val steerLock = steerLocks.getOrPut(targetConvId) { Any() }
-        viewModelScope.launch(Dispatchers.IO) {
+        AntigravityApp.getApplicationScope(appContext).launch(Dispatchers.IO) {
             synchronized(steerLock) {
                 if (!isConversationExecuting(targetConvId)) {
                     dispatchMessageForConversation(appContext, targetConvId, effectiveContent, attachments)
@@ -2563,16 +2648,18 @@ class AntigravityViewModel : ViewModel() {
         activeExecutionJobs.remove(convId)?.cancel()
         executingConversations.remove(convId)
         conversationLiveMessages.remove(convId)
+        convIdToCliSessionId.remove(convId)
         EngineExecutor.stopAgyProcess(convId)
         refreshActiveQueuedMessages()
     }
 
     private fun updateConvMessages(convId: String, transform: (List<ChatMessage>) -> List<ChatMessage>) {
+        val vm = uiVm()
         val updated = conversationLiveMessages.compute(convId) { _, existing ->
-            transform(existing ?: if (activeConversationId.value == convId) mutableChatMessages.value else emptyList())
+            transform(existing ?: if (vm.activeConversationId.value == convId) vm.mutableChatMessages.value else emptyList())
         } ?: return
-        if (activeConversationId.value == convId) {
-            mutableChatMessages.value = updated
+        if (vm.activeConversationId.value == convId) {
+            vm.mutableChatMessages.value = updated
         }
     }
 
@@ -2592,9 +2679,11 @@ class AntigravityViewModel : ViewModel() {
             updateConvMessages(targetConvId) { list ->
                 list.map { msg ->
                     if (msg.status == MessageStatus.SENDING) {
+                        val finalizedSteps = msg.steps.map { if (!it.isCompleted) it.copy(isCompleted = true) else it }
                         msg.copy(
                             status = MessageStatus.SENT,
                             content = if (msg.content.isBlank()) "[Generation stopped by user]" else "${msg.content}\n\n*[Stopped by user]*",
+                            steps = finalizedSteps,
                             thinking = null
                         )
                     } else msg
@@ -2613,9 +2702,11 @@ class AntigravityViewModel : ViewModel() {
             mutableChatMessages.update { list ->
                 list.map { msg ->
                     if (msg.status == MessageStatus.SENDING) {
+                        val finalizedSteps = msg.steps.map { if (!it.isCompleted) it.copy(isCompleted = true) else it }
                         msg.copy(
                             status = MessageStatus.SENT,
                             content = if (msg.content.isBlank()) "[Generation stopped by user]" else "${msg.content}\n\n*[Stopped by user]*",
+                            steps = finalizedSteps,
                             thinking = null
                         )
                     } else msg
@@ -2669,6 +2760,10 @@ class AntigravityViewModel : ViewModel() {
         attachments: List<AttachedFile> = emptyList(),
         autoTitleSeed: String? = null
     ) {
+        val appContext = context.applicationContext ?: context
+        val executionScope = AntigravityApp.getApplicationScope(appContext)
+        runCatching { CoreServerService.startService(appContext) }
+
         activeExecutionJobs.remove(convId)?.cancel()
         stoppedByUserConversations.remove(convId)
         executingConversations[convId] = true
@@ -2687,21 +2782,23 @@ class AntigravityViewModel : ViewModel() {
             status = MessageStatus.SENDING,
             thinking = null
         )
-        if (activeConversationId.value == convId) {
-            conversationLiveMessages.putIfAbsent(convId, mutableChatMessages.value)
-            mutableIsExecuting.value = true
-            mutableActiveWorkingStatus.value = "Working"
+        uiVm().let { vm ->
+            if (vm.activeConversationId.value == convId) {
+                conversationLiveMessages.putIfAbsent(convId, vm.mutableChatMessages.value)
+                vm.mutableIsExecuting.value = true
+                vm.mutableActiveWorkingStatus.value = "Working"
+            }
         }
         updateConvMessages(convId) { it + initialAssistantMsg }
 
         val notification = ForegroundNotification.beginExecution(
-            context.getString(R.string.notification_agent_working)
+            appContext.getString(R.string.notification_agent_working)
         )
-        val job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            executionWakeLock.acquire(context, 30 * 60 * 1000L)
+        val job = executionScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            executionWakeLock.acquire(appContext, EXECUTION_WAKELOCK_MS)
 
-            val convProjectPath = conversationHistory.value.firstOrNull { it.id == convId }?.projectPath?.takeIf { it.isNotBlank() }
-            val currentWorkspace = convProjectPath ?: workspacePath.value
+            val convProjectPath = uiVm().conversationHistory.value.firstOrNull { it.id == convId }?.projectPath?.takeIf { it.isNotBlank() }
+            val currentWorkspace = convProjectPath ?: uiVm().workspacePath.value
             val wsDir = if (!currentWorkspace.isNullOrBlank()) File(currentWorkspace) else null
             val validWsDir = if (wsDir != null && wsDir.exists() && wsDir.isDirectory) wsDir else null
 
@@ -2710,7 +2807,7 @@ class AntigravityViewModel : ViewModel() {
                 if (isShellTurn) {
                     val cmd = if (prompt.startsWith("!")) prompt.substring(1).trim() else prompt.substring(2).trim()
                     ForegroundNotification.updateExecution(
-                        notification, context.getString(R.string.notification_agent_command, cmd)
+                        notification, appContext.getString(R.string.notification_agent_command, cmd)
                     )
                     updateConvMessages(convId) { list ->
                         list.map { msg ->
@@ -2721,8 +2818,11 @@ class AntigravityViewModel : ViewModel() {
                     }
 
                     val shellOutSb = StringBuilder()
-                    val exitCode = EngineExecutor.executeCommand(context, cmd, workingDir = validWsDir) { line, _ ->
-                        shellOutSb.append(line).append("\n")
+                    var lastShellCheckpointMs = 0L
+                    val exitCode = EngineExecutor.executeCommand(appContext, cmd, workingDir = validWsDir) { line, _ ->
+                        if (shellOutSb.length < 65_536) {
+                            shellOutSb.append(line).append("\n")
+                        }
                         updateConvMessages(convId) { list ->
                             list.map { msg ->
                                 if (msg.id == initialAssistantMsgId) {
@@ -2730,6 +2830,7 @@ class AntigravityViewModel : ViewModel() {
                                 } else msg
                             }
                         }
+                        lastShellCheckpointMs = maybeSaveExecutionCheckpoint(appContext, convId, lastShellCheckpointMs)
                     }
 
                     updateConvMessages(convId) { list ->
@@ -2745,10 +2846,10 @@ class AntigravityViewModel : ViewModel() {
                     }
                 } else {
 
-                    val initialPromptWithAttachments = stageAttachmentsAndBuildPrompt(context, convId, prompt, attachments)
-                    val thinking = thinkingBudget.value
+                    val initialPromptWithAttachments = stageAttachmentsAndBuildPrompt(appContext, convId, prompt, attachments)
+                    val thinking = uiVm().thinkingBudget.value
 
-                    val rawCliId = selectedModelCliId.value?.trim().orEmpty()
+                    val rawCliId = uiVm().selectedModelCliId.value?.trim().orEmpty()
                     val cliId = AgyModelsService.cleanModelId(rawCliId)
                     val priorCliSession = convIdToCliSessionId[convId]
 
@@ -2760,13 +2861,14 @@ class AntigravityViewModel : ViewModel() {
                         TerminalSessionManager.appendAgyLine("Working Directory: ${validWsDir.absolutePath}")
                     }
 
-                    OAuthManager.checkAndImportExistingToken(context)
-                    OAuthManager.refreshTokenIfNeeded(context)
-                    OAuthManager.syncCompanionStateFiles(context)
+                    OAuthManager.checkAndImportExistingToken(appContext)
+                    OAuthManager.refreshTokenIfNeeded(appContext)
+                    OAuthManager.syncCompanionStateFiles(appContext)
 
                     var activeCliConvId: String? = priorCliSession
                     var lastStreamUpdateMs = 0L
                     var lastStepUpdateMs = 0L
+                    var lastDiskCheckpointMs = maybeSaveExecutionCheckpoint(appContext, convId, 0L, minIntervalMs = 0L)
                     val activeNotificationSteps = linkedMapOf<String, String>()
                     var lastTranscriptPollMs = 0L
                     var activeThoughtStartMs = 0L
@@ -2850,8 +2952,8 @@ class AntigravityViewModel : ViewModel() {
                         val match = authUrlRegex.find(trimmed)
                         if (match != null) {
                             val url = match.value
-                            authDelegate.setPendingAuthUrl(url)
-                            authDelegate.showGoogleSignInDialog()
+                            uiVm().authDelegate.setPendingAuthUrl(url)
+                            uiVm().authDelegate.showGoogleSignInDialog()
                         }
 
                         if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
@@ -2868,6 +2970,7 @@ class AntigravityViewModel : ViewModel() {
                                 if (detectedConv.isNotBlank() && activeCliConvId != detectedConv) {
                                     activeCliConvId = detectedConv
                                     convIdToCliSessionId[convId] = detectedConv
+                                    ConversationPersistence.saveCliSessionId(appContext, convId, detectedConv)
                                     addLog("Agent", "Linked conversation session: $detectedConv")
                                 }
 
@@ -2997,7 +3100,7 @@ class AntigravityViewModel : ViewModel() {
                                                 val stepDetail = stepUpdate.optString("output").ifEmpty {
                                                     stepUpdate.optString("result").ifEmpty { null }
                                                 }
-                                                val safeDetail = stepDetail
+                                                val safeDetail = truncateStepDetail(stepDetail, MAX_STEP_DETAIL_CHARS)
                                                 val toolCallId = stepUpdate.optString("tool_call_id").trim()
 
                                                 val stableStepId = if (toolCallId.isNotBlank()) {
@@ -3018,18 +3121,20 @@ class AntigravityViewModel : ViewModel() {
 
                                                 if (toolName == "run_command" || state != "ACTIVE") {
                                                     val cmdClean = params?.optString("CommandLine")?.trim()?.removeSurrounding("\"")?.removeSurrounding("'") ?: ""
+                                                    val vm = uiVm()
                                                     if (toolName == "run_command" && state == "ACTIVE") {
-                                                        if (cmdClean.isNotBlank() && mutableRunningTasks.value.none { it.id == stableStepId || it.command == cmdClean }) {
-                                                            mutableRunningTasks.update { it + RunningTask(id = stableStepId, name = stepTitle, command = cmdClean) }
+                                                        if (cmdClean.isNotBlank() && vm.mutableRunningTasks.value.none { it.id == stableStepId || it.command == cmdClean }) {
+                                                            vm.mutableRunningTasks.update { it + RunningTask(id = stableStepId, name = stepTitle, command = cmdClean) }
                                                         }
                                                     } else {
-                                                        removeRunningTask(stableStepId)
+                                                        vm.removeRunningTask(stableStepId)
                                                         if (cmdClean.isNotBlank()) {
-                                                            mutableRunningTasks.update { list -> list.filter { it.command != cmdClean } }
+                                                            vm.mutableRunningTasks.update { list -> list.filter { it.command != cmdClean } }
                                                         }
                                                     }
                                                 }
                                                 if (toolName == "invoke_subagent") {
+                                                    val vm = uiVm()
                                                     if (state == "ACTIVE") {
                                                         val subList = params?.optJSONArray("Subagents")
                                                         if (subList != null && subList.length() > 0) {
@@ -3039,13 +3144,13 @@ class AntigravityViewModel : ViewModel() {
                                                                 val t = sObj.optString("TypeName").ifEmpty { sObj.optString("typeName") }
                                                                 val p = sObj.optString("Prompt").ifEmpty { sObj.optString("prompt") }
                                                                 val subId = "${stableStepId}_$s"
-                                                                addRunningSubagent(RunningSubagent(id = subId, typeName = t, role = r, prompt = p, isRunning = true))
+                                                                vm.addRunningSubagent(RunningSubagent(id = subId, typeName = t, role = r, prompt = p, isRunning = true))
                                                             }
                                                         } else {
-                                                            val r = params?.optString("Role")?.ifEmpty { params.optString("role") } ?: context.getString(R.string.subagent_default_title)
+                                                            val r = params?.optString("Role")?.ifEmpty { params.optString("role") } ?: appContext.getString(R.string.subagent_default_title)
                                                             val t = params?.optString("TypeName")?.ifEmpty { params.optString("typeName") } ?: ""
                                                             val p = params?.optString("Prompt")?.ifEmpty { params.optString("prompt") } ?: ""
-                                                            addRunningSubagent(RunningSubagent(id = stableStepId, typeName = t, role = r, prompt = p, isRunning = true))
+                                                            vm.addRunningSubagent(RunningSubagent(id = stableStepId, typeName = t, role = r, prompt = p, isRunning = true))
                                                         }
                                                     } else {
                                                         val detectedSubConvId = try {
@@ -3060,7 +3165,7 @@ class AntigravityViewModel : ViewModel() {
                                                             stepDetail?.let { regex.find(it)?.value }
                                                         }
                                                         if (!detectedSubConvId.isNullOrBlank()) {
-                                                            mutableRunningSubagents.update { list ->
+                                                            vm.mutableRunningSubagents.update { list ->
                                                                 list.map { if (it.id.startsWith(stableStepId) && it.conversationId == null) it.copy(conversationId = detectedSubConvId) else it }
                                                             }
                                                             val summary = ConversationSummary(
@@ -3071,9 +3176,9 @@ class AntigravityViewModel : ViewModel() {
                                                                 isPinned = false,
                                                                 projectPath = validWsDir?.absolutePath
                                                             )
-                                                            val history = ConversationPersistence.loadConversationHistory(context)
+                                                            val history = ConversationPersistence.loadConversationHistory(appContext)
                                                             if (history.none { it.id == detectedSubConvId }) {
-                                                                ConversationPersistence.saveConversationHistory(context, listOf(summary) + history)
+                                                                ConversationPersistence.saveConversationHistory(appContext, listOf(summary) + history)
                                                             }
                                                         }
                                                     }
@@ -3092,11 +3197,11 @@ class AntigravityViewModel : ViewModel() {
                                                         params?.optString("CommandLine").orEmpty().trim()
                                                     } else ""
                                                     val notificationText = when {
-                                                        command.isNotBlank() -> context.getString(R.string.notification_agent_command, command)
-                                                        stepKind == AgentStepKind.EDITED -> context.getString(R.string.notification_agent_edit, "${stepTitle} ${stepDiff ?: ""}".trim())
-                                                        stepKind == AgentStepKind.ANALYZED -> context.getString(R.string.notification_agent_read, "${stepTitle} ${stepLines ?: ""}".trim())
-                                                        stepKind == AgentStepKind.SEARCH -> context.getString(R.string.notification_agent_search, stepTitle)
-                                                        stepKind == AgentStepKind.COMMAND -> context.getString(R.string.notification_agent_command, stepTitle)
+                                                        command.isNotBlank() -> appContext.getString(R.string.notification_agent_command, command)
+                                                        stepKind == AgentStepKind.EDITED -> appContext.getString(R.string.notification_agent_edit, "${stepTitle} ${stepDiff ?: ""}".trim())
+                                                        stepKind == AgentStepKind.ANALYZED -> appContext.getString(R.string.notification_agent_read, "${stepTitle} ${stepLines ?: ""}".trim())
+                                                        stepKind == AgentStepKind.SEARCH -> appContext.getString(R.string.notification_agent_search, stepTitle)
+                                                        stepKind == AgentStepKind.COMMAND -> appContext.getString(R.string.notification_agent_command, stepTitle)
                                                         else -> stepTitle
                                                     }
                                                     synchronized<Unit>(activeNotificationSteps) {
@@ -3124,10 +3229,12 @@ class AntigravityViewModel : ViewModel() {
                                                     lastStepUpdateMs = now
                                                     val liveParsed = if (now - lastTranscriptPollMs > 3000L || state != "ACTIVE") {
                                                         lastTranscriptPollMs = now
-                                                        parseTranscriptTurn(context, activeCliConvId)
+                                                        parseTranscriptTurn(appContext, activeCliConvId)
                                                     } else null
-                                                    val liveThinking = liveParsed?.thinking
-                                                    val liveThoughts = liveParsed?.steps?.filter { it.kind == AgentStepKind.THOUGHT }.orEmpty()
+                                                    val liveThinking = truncateStepDetail(liveParsed?.thinking, MAX_THOUGHT_DETAIL_CHARS)
+                                                    val liveThoughts = liveParsed?.steps?.filter { it.kind == AgentStepKind.THOUGHT }
+                                                        ?.map { it.copy(detail = truncateStepDetail(it.detail, MAX_THOUGHT_DETAIL_CHARS)) }
+                                                        .orEmpty()
                                                     val targetAsstId = synchronized(turnState.lock) {
                                                         if (turnState.outputSb.isNotEmpty()) {
                                                             turnState.needParagraphBreak = true
@@ -3174,6 +3281,9 @@ class AntigravityViewModel : ViewModel() {
                                                             } else msg
                                                         }
                                                     }
+                                                    if (state != "ACTIVE") {
+                                                        lastDiskCheckpointMs = maybeSaveExecutionCheckpoint(appContext, convId, lastDiskCheckpointMs, minIntervalMs = 2_000L)
+                                                    }
                                                 }
                                             } else if (stepType == "thought" || stepType == "reasoning") {
                                                 val rawText = stepUpdate.optString("text", "")
@@ -3184,7 +3294,10 @@ class AntigravityViewModel : ViewModel() {
                                                 } else if (textDelta.isNotEmpty()) {
                                                     activeThoughtSb.append(textDelta)
                                                 }
-                                                val thoughtText = activeThoughtSb.toString()
+                                                if (activeThoughtSb.length > 32_768) {
+                                                    activeThoughtSb.delete(0, activeThoughtSb.length - 32_768)
+                                                }
+                                                val thoughtText = truncateStepDetail(activeThoughtSb.toString(), MAX_THOUGHT_DETAIL_CHARS).orEmpty()
                                                 val now = System.currentTimeMillis()
                                                 if (activeThoughtStartMs == 0L) {
                                                     activeThoughtStartMs = now
@@ -3238,6 +3351,7 @@ class AntigravityViewModel : ViewModel() {
                                                     thoughtSeq++
                                                     activeThoughtStartMs = 0L
                                                     activeThoughtSb.clear()
+                                                    lastDiskCheckpointMs = maybeSaveExecutionCheckpoint(appContext, convId, lastDiskCheckpointMs, minIntervalMs = 3_000L)
                                                 }
                                             } else if (stepType == "agent_response") {
                                                 val respDur = stepUpdate.optDouble("duration_seconds", 0.0).toInt()
@@ -3249,7 +3363,7 @@ class AntigravityViewModel : ViewModel() {
                                                     synchronized<Unit>(activeNotificationSteps) {
                                                         if (activeNotificationSteps.isEmpty()) {
                                                             ForegroundNotification.updateExecution(
-                                                                notification, context.getString(R.string.notification_agent_responding)
+                                                                notification, appContext.getString(R.string.notification_agent_responding)
                                                             )
                                                         }
                                                     }
@@ -3278,6 +3392,7 @@ class AntigravityViewModel : ViewModel() {
                                                                 } else msg
                                                             }
                                                         }
+                                                        lastDiskCheckpointMs = maybeSaveExecutionCheckpoint(appContext, convId, lastDiskCheckpointMs)
                                                     }
                                                 }
                                             }
@@ -3301,9 +3416,13 @@ class AntigravityViewModel : ViewModel() {
                                         }
                                         if (currentOutput.isNotBlank()) {
                                             TerminalSessionManager.appendAgyLine(currentOutput)
-                                            val liveParsed = parseTranscriptTurn(context, activeCliConvId)
-                                            val liveThinking = liveParsed.thinking
-                                            val liveTranscriptSteps = if (steerCount == 0) liveParsed.steps else null
+                                            val liveParsed = parseTranscriptTurn(appContext, activeCliConvId)
+                                            val liveThinking = truncateStepDetail(liveParsed.thinking, MAX_THOUGHT_DETAIL_CHARS)
+                                            val liveTranscriptSteps = if (steerCount == 0) {
+                                                liveParsed.steps?.map {
+                                                    it.copy(detail = truncateStepDetail(it.detail, if (it.kind == AgentStepKind.THOUGHT) MAX_THOUGHT_DETAIL_CHARS else MAX_STEP_DETAIL_CHARS))
+                                                }
+                                            } else null
                                             updateConvMessages(convId) { list ->
                                                 list.map { msg ->
                                                     if (msg.id == targetAsstId) {
@@ -3359,10 +3478,10 @@ class AntigravityViewModel : ViewModel() {
                     }
 
                         exitCode = EngineExecutor.executeAgyAcpTurn(
-                            context = context,
+                            context = appContext,
                             prompt = currentPrompt,
-                            cliModelId = cliId.ifBlank { selectedModel.value.ifBlank { null } },
-                            thinkingEffort = thinkingBudget.value,
+                            cliModelId = cliId.ifBlank { uiVm().selectedModel.value.ifBlank { null } },
+                            thinkingEffort = uiVm().thinkingBudget.value,
                             agentMode = agentMode,
                             agentName = selectedAgentName.ifBlank { null },
                             skipPermissions = shouldSkipPermissions,
@@ -3386,24 +3505,28 @@ class AntigravityViewModel : ViewModel() {
                                 val latch = java.util.concurrent.CountDownLatch(1)
                                 permissionDecision = null
                                 permissionLatch = latch
-                                mutablePendingPermissionPrompt.value = promptReq
+                                activePermissionPrompt = promptReq
+                                uiVm().mutablePendingPermissionPrompt.value = promptReq
                                 latch.await(180_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
-                                mutablePendingPermissionPrompt.value = null
+                                activePermissionPrompt = null
+                                uiVm().mutablePendingPermissionPrompt.value = null
                                 permissionDecision
                             },
                             onQuestionRequest = { questionReq ->
                                 val latch = java.util.concurrent.CountDownLatch(1)
                                 questionAnswers = null
                                 questionLatch = latch
-                                mutablePendingQuestionPrompt.value = questionReq
+                                activeQuestionPrompt = questionReq
+                                uiVm().mutablePendingQuestionPrompt.value = questionReq
                                 latch.await(300_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
-                                mutablePendingQuestionPrompt.value = null
+                                activeQuestionPrompt = null
+                                uiVm().mutablePendingQuestionPrompt.value = null
                                 questionAnswers
                             },
                             onOutputLine = onAgyLine
                         ).let { acpCode ->
                             if (acpCode == EngineExecutor.ACP_UNAVAILABLE) {
-                                EngineExecutor.executeAgy(context, args, workingDir = validWsDir, conversationId = convId, onOutputLine = onAgyLine)
+                                EngineExecutor.executeAgy(appContext, args, workingDir = validWsDir, conversationId = convId, onOutputLine = onAgyLine)
                             } else acpCode
                         }
 
@@ -3424,11 +3547,12 @@ class AntigravityViewModel : ViewModel() {
                                 finalCurrentOutput.contains("authentication failed", ignoreCase = true) ||
                                 finalCurrentOutput.contains("visit the url to log in", ignoreCase = true)
 
-                        val intermediateParsed = parseTranscriptTurn(context, activeCliConvId)
+                        val intermediateParsed = parseTranscriptTurn(appContext, activeCliConvId)
                         val transcriptResponse = intermediateParsed.assistantResponse
                         val hasTextOutput = finalCurrentOutput.isNotBlank() || !transcriptResponse.isNullOrBlank()
                         val liveTranscriptSteps = intermediateParsed.steps
                         val hasExecutedSteps = !liveTranscriptSteps.isNullOrEmpty()
+                        lastDiskCheckpointMs = maybeSaveExecutionCheckpoint(appContext, convId, lastDiskCheckpointMs, minIntervalMs = 2_000L)
 
                         val hasImmediateFollowUp = immediateSteerConversations[convId] == true
                         if (fallbackSteerQueue.isNotEmpty() && exitCode == 0 && !authRequired) {
@@ -3443,14 +3567,14 @@ class AntigravityViewModel : ViewModel() {
                         }
                     }
 
-                    authDelegate.setPendingAuthUrl(null)
+                    uiVm().authDelegate.setPendingAuthUrl(null)
 
                     if (exitCode == 0) {
-                        OAuthManager.checkAndImportExistingToken(context)
-                        OAuthManager.syncCompanionStateFiles(context)
-                        refreshAuthState(context)
+                        OAuthManager.checkAndImportExistingToken(appContext)
+                        OAuthManager.syncCompanionStateFiles(appContext)
+                        uiVm().refreshAuthState(appContext)
                     } else if (authRequired) {
-                        authDelegate.showGoogleSignInDialog()
+                        uiVm().authDelegate.showGoogleSignInDialog()
                     }
 
                     var finalAsstMsgId = ""
@@ -3468,21 +3592,24 @@ class AntigravityViewModel : ViewModel() {
 
                     val elapsedSec = ((System.currentTimeMillis() - finalTurnStartMs) / 1000).coerceAtLeast(1)
                     val durText = if (elapsedSec >= 60) "${elapsedSec / 60}m" else "${elapsedSec}s"
-                    val turnChanges = computeTurnFileChanges(context, validWsDir?.absolutePath ?: workspacePath.value)
+                    val turnChanges = computeTurnFileChanges(appContext, validWsDir?.absolutePath ?: uiVm().workspacePath.value)
 
                     val currentAsstMsg = (conversationLiveMessages[convId]
-                        ?: if (activeConversationId.value == convId) mutableChatMessages.value else emptyList())
+                        ?: if (uiVm().activeConversationId.value == convId) uiVm().mutableChatMessages.value else emptyList())
                         .find { it.id == finalAsstMsgId }
                     val currentSteps = currentAsstMsg?.steps.orEmpty()
-                    val finalParsed = parseTranscriptTurn(context, activeCliConvId)
-                    val finalThinking = if (finalSteerCount == 0) {
-                        finalParsed.thinking ?: currentSteps.find { it.kind == AgentStepKind.THOUGHT }?.detail ?: currentAsstMsg?.thinking
-                    } else {
-                        currentAsstMsg?.thinking ?: currentSteps.find { it.kind == AgentStepKind.THOUGHT }?.detail ?: finalParsed.thinking
-                    }
+                    val finalParsed = parseTranscriptTurn(appContext, activeCliConvId)
+                    val finalThinking = truncateStepDetail(
+                        if (finalSteerCount == 0) {
+                            finalParsed.thinking ?: currentSteps.find { it.kind == AgentStepKind.THOUGHT }?.detail ?: currentAsstMsg?.thinking
+                        } else {
+                            currentAsstMsg?.thinking ?: currentSteps.find { it.kind == AgentStepKind.THOUGHT }?.detail ?: finalParsed.thinking
+                        },
+                        MAX_THOUGHT_DETAIL_CHARS
+                    )
 
                     val transcriptSteps = if (finalSteerCount == 0) finalParsed.steps else null
-                    val finalSteps = if (!transcriptSteps.isNullOrEmpty()) {
+                    val rawFinalSteps = if (!transcriptSteps.isNullOrEmpty()) {
                         val liveThoughtSteps = currentSteps.filter { it.kind == AgentStepKind.THOUGHT }
                         var thoughtIdx = 0
                         transcriptSteps.map { step ->
@@ -3526,10 +3653,14 @@ class AntigravityViewModel : ViewModel() {
                     } else {
                         emptyList()
                     }
+                    val finalSteps = rawFinalSteps.map { step ->
+                        val maxLen = if (step.kind == AgentStepKind.THOUGHT) MAX_THOUGHT_DETAIL_CHARS else MAX_STEP_DETAIL_CHARS
+                        step.copy(detail = truncateStepDetail(step.detail, maxLen))
+                    }
 
                     val transcriptResponse = if (!finalHasSplit) finalParsed.assistantResponse else null
                     val finalContent = if (exitCode != 0 && authRequired) {
-                        context.getString(R.string.chat_auth_required_error)
+                        appContext.getString(R.string.chat_auth_required_error)
                     } else if (finalRawOut.isNotEmpty()) {
                         finalRawOut
                     } else if (!transcriptResponse.isNullOrBlank()) {
@@ -3537,12 +3668,12 @@ class AntigravityViewModel : ViewModel() {
                     } else if (finalSteps.isNotEmpty()) {
                         val executedNames = finalSteps.filter { it.kind != AgentStepKind.THOUGHT }.map { it.title }
                         if (executedNames.isNotEmpty()) {
-                            context.getString(R.string.chat_step_execution_finished, executedNames.joinToString(", "))
+                            appContext.getString(R.string.chat_step_execution_finished, executedNames.joinToString(", "))
                         } else {
-                            context.getString(R.string.chat_inspection_finished)
+                            appContext.getString(R.string.chat_inspection_finished)
                         }
                     } else {
-                        context.getString(R.string.chat_task_completed)
+                        appContext.getString(R.string.chat_task_completed)
                     }
 
                     addLog("Agent", "Turn completed ($durText). Output: ${finalContent.take(150)}")
@@ -3570,11 +3701,11 @@ class AntigravityViewModel : ViewModel() {
                         }
                     }
 
-                    if (notifyOnCompletion.value) {
-                        val activeTitle = conversationHistory.value.firstOrNull { it.id == convId }?.title
-                            ?: conversationTitle.value
+                    if (uiVm().notifyOnCompletion.value) {
+                        val activeTitle = uiVm().conversationHistory.value.firstOrNull { it.id == convId }?.title
+                            ?: uiVm().conversationTitle.value
                         AgentCompletionNotification.notifyTurnFinished(
-                            context = context.applicationContext,
+                            context = appContext,
                             conversationTitle = activeTitle,
                             responsePreview = finalContent,
                             durationText = durText,
@@ -3583,8 +3714,8 @@ class AntigravityViewModel : ViewModel() {
                     }
 
                     if (autoTitleSeed != null && exitCode == 0 && !authRequired && finalContent.isNotBlank()) {
-                        launchContextualAutoTitle(
-                            context = context.applicationContext,
+                        uiVm().launchContextualAutoTitle(
+                            context = appContext,
                             convId = convId,
                             expectedCurrentTitle = autoTitleSeed,
                             userPrompt = prompt,
@@ -3596,26 +3727,46 @@ class AntigravityViewModel : ViewModel() {
                 val targetAsstId = synchronized(turnState.lock) { turnState.currentAssistantMsgId }
                 if (e is kotlinx.coroutines.CancellationException) {
                     updateConvMessages(convId) { list ->
-                        list.filter { it.id != targetAsstId || it.content.isNotBlank() }
+                        list.mapNotNull { msg ->
+                            if (msg.id != targetAsstId) {
+                                msg
+                            } else if (msg.content.isBlank() && msg.steps.isEmpty() && msg.thinking.isNullOrBlank()) {
+                                null
+                            } else {
+                                val finalizedSteps = msg.steps.map { step ->
+                                    if (!step.isCompleted) step.copy(isCompleted = true) else step
+                                }
+                                msg.copy(
+                                    status = MessageStatus.SENT,
+                                    content = if (msg.content.isBlank()) "*[Stopped — ${finalizedSteps.size} step(s) recorded]*" else msg.content,
+                                    steps = finalizedSteps,
+                                    thinking = null
+                                )
+                            }
+                        }
                     }
                 } else {
                     val errorMsg = "Execution error: ${e.message}"
                     updateConvMessages(convId) { list ->
                         list.map { msg ->
                             if (msg.id == targetAsstId) {
+                                val finalizedSteps = msg.steps.map { step ->
+                                    if (!step.isCompleted) step.copy(isCompleted = true) else step
+                                }
                                 msg.copy(
                                     status = MessageStatus.ERROR,
                                     content = errorMsg,
+                                    steps = finalizedSteps,
                                     thinking = null
                                 )
                             } else msg
                         }
                     }
-                    if (notifyOnCompletion.value) {
-                        val activeTitle = conversationHistory.value.firstOrNull { it.id == convId }?.title
-                            ?: conversationTitle.value
+                    if (uiVm().notifyOnCompletion.value) {
+                        val activeTitle = uiVm().conversationHistory.value.firstOrNull { it.id == convId }?.title
+                            ?: uiVm().conversationTitle.value
                         AgentCompletionNotification.notifyTurnFinished(
-                            context = context.applicationContext,
+                            context = appContext,
                             conversationTitle = activeTitle,
                             responsePreview = errorMsg,
                             durationText = null,
@@ -3630,27 +3781,33 @@ class AntigravityViewModel : ViewModel() {
                 immediateSteerConversations.remove(convId)
                 activeTurnStates.remove(convId, turnState)
                 executingConversations.remove(convId)
-                activeExecutionJobs.remove(convId)
-                if (activeConversationId.value == convId) {
-                    mutableIsExecuting.value = false
-                    mutableActiveWorkingStatus.value = null
-                    mutableRunningTasks.value = emptyList()
-                    mutableRunningSubagents.update { list -> list.map { it.copy(isRunning = false) } }
+                val currentJob = currentCoroutineContext()[Job]
+                if (currentJob != null) {
+                    activeExecutionJobs.remove(convId, currentJob)
                 } else {
-                    mutableIsExecuting.value = isConversationExecuting(activeConversationId.value)
+                    activeExecutionJobs.remove(convId)
                 }
-                val currentList = conversationLiveMessages[convId] ?: if (activeConversationId.value == convId) mutableChatMessages.value else emptyList()
+                val vm = uiVm()
+                if (vm.activeConversationId.value == convId) {
+                    vm.mutableIsExecuting.value = false
+                    vm.mutableActiveWorkingStatus.value = null
+                    vm.mutableRunningTasks.value = emptyList()
+                    vm.mutableRunningSubagents.update { list -> list.map { it.copy(isRunning = false) } }
+                } else {
+                    vm.mutableIsExecuting.value = isConversationExecuting(vm.activeConversationId.value)
+                }
+                val currentList = conversationLiveMessages[convId] ?: if (vm.activeConversationId.value == convId) vm.mutableChatMessages.value else emptyList()
                 if (currentList.isNotEmpty()) {
-                    conversationManagerDelegate.updateConversationHistoryDirect { list ->
+                    vm.conversationManagerDelegate.updateConversationHistoryDirect { list ->
                         list.map { if (it.id == convId) it.copy(messageCount = currentList.size, timestamp = System.currentTimeMillis()) else it }
                     }
-                    saveConversationHistory(context)
-                    saveMessagesForConversation(context, convId, currentList)
+                    vm.saveConversationHistory(appContext)
+                    saveMessagesForConversation(appContext, convId, currentList)
                 }
                 if (!wasStoppedByUser) {
-                    processNextQueuedMessage(context, convId)
+                    vm.processNextQueuedMessage(appContext, convId)
                 }
-                refreshUserQuota(context)
+                vm.refreshUserQuota(appContext)
             }
         }
         activeExecutionJobs[convId] = job
@@ -3812,4 +3969,53 @@ class AntigravityViewModel : ViewModel() {
 
     fun extractAssistantResponseFromCliTranscript(context: Context, cliConvId: String?): String? =
         TranscriptTurnParser.parseTranscriptTurn(context, cliConvId).assistantResponse
+
+    private class ActiveTurnState(
+        var currentAssistantMsgId: String,
+        var currentTurnStartMs: Long,
+        val isShellCommand: Boolean = false,
+        val outputSb: StringBuilder = StringBuilder(),
+        var steerCount: Int = 0,
+        var hasSplitBubble: Boolean = false,
+        var needParagraphBreak: Boolean = false,
+        val pendingBeforeAcpBuffer: MutableList<String> = mutableListOf(),
+        var acpDispatchedInitialPrompt: Boolean = false,
+        val lock: Any = Any()
+    )
+
+    companion object {
+        private const val EXECUTION_WAKELOCK_MS = 15 * 60 * 1000L
+        private const val DISK_CHECKPOINT_MIN_INTERVAL_MS = 5_000L
+        private const val MAX_STEP_DETAIL_CHARS = 4_096
+        private const val MAX_THOUGHT_DETAIL_CHARS = 16_384
+
+        @Volatile
+        private var activeVmRef: java.lang.ref.WeakReference<AntigravityViewModel>? = null
+
+        private val convIdToCliSessionId = java.util.concurrent.ConcurrentHashMap<String, String>()
+        private val executionWakeLock = WakeLockHolder()
+        private val activeExecutionJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+        private val executingConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        private val conversationLiveMessages = java.util.concurrent.ConcurrentHashMap<String, List<ChatMessage>>()
+        private val conversationQueuedMessages = java.util.concurrent.ConcurrentHashMap<String, List<QueuedMessage>>()
+        private val immediateSteerConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        private val stoppedByUserConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        private val activeTurnStates = java.util.concurrent.ConcurrentHashMap<String, ActiveTurnState>()
+        private val steerLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+        private val checkpointSavesInFlight = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+        @Volatile
+        private var activePermissionPrompt: PendingPermissionPrompt? = null
+        @Volatile
+        private var permissionLatch: java.util.concurrent.CountDownLatch? = null
+        @Volatile
+        private var permissionDecision: String? = null
+
+        @Volatile
+        private var activeQuestionPrompt: PendingQuestionPrompt? = null
+        @Volatile
+        private var questionLatch: java.util.concurrent.CountDownLatch? = null
+        @Volatile
+        private var questionAnswers: Map<Int, String>? = null
+    }
 }

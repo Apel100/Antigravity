@@ -6,6 +6,9 @@ import android.content.Context
 import android.os.Process
 import android.util.Log
 import id.vern.antigravity.ui.CrashHandlerActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -16,10 +19,19 @@ import kotlin.system.exitProcess
 
 class AntigravityApp : Application() {
 
+    val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     companion object {
         private const val TAG = "AntigravityApp"
+        private val fallbackScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         lateinit var instance: AntigravityApp
             private set
+
+        fun getApplicationScope(context: Context? = null): CoroutineScope {
+            if (::instance.isInitialized) return instance.applicationScope
+            val app = context?.applicationContext as? AntigravityApp
+            return app?.applicationScope ?: fallbackScope
+        }
     }
 
     override fun onCreate() {

@@ -102,6 +102,7 @@ fun SplashScreen(
     var hasTriggeredBoot by remember { mutableStateOf(false) }
 
     var pendingStorageLaunch by remember { mutableStateOf(false) }
+    var awaitingBatteryOpt by remember { mutableStateOf(false) }
 
     fun triggerEngineBoot() {
         if (!hasTriggeredBoot && PermissionHelper.hasStoragePermission(context)) {
@@ -111,13 +112,37 @@ fun SplashScreen(
         }
     }
 
+    val batteryOptLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        awaitingBatteryOpt = false
+        triggerEngineBoot()
+    }
+
+    fun maybePromptBatteryAndBoot() {
+        if (hasTriggeredBoot || !PermissionHelper.hasStoragePermission(context)) return
+        val prefs = context.getSharedPreferences("antigravity_prefs", Context.MODE_PRIVATE)
+        val alreadyPrompted = prefs.getBoolean("ag_battery_opt_prompted", false)
+        if (!alreadyPrompted && !PermissionHelper.hasBatteryOptimizationExclusion(context)) {
+            prefs.edit().putBoolean("ag_battery_opt_prompted", true).apply()
+            awaitingBatteryOpt = true
+            try {
+                batteryOptLauncher.launch(PermissionHelper.createBatteryOptimizationIntent(context))
+                return
+            } catch (_: Exception) {
+                awaitingBatteryOpt = false
+            }
+        }
+        triggerEngineBoot()
+    }
+
     val manageStorageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         val granted = PermissionHelper.hasStoragePermission(context)
         hasStoragePermission = granted
         if (granted) {
-            triggerEngineBoot()
+            maybePromptBatteryAndBoot()
         }
     }
 
@@ -137,7 +162,7 @@ fun SplashScreen(
             }
         } else {
             hasStoragePermission = true
-            triggerEngineBoot()
+            maybePromptBatteryAndBoot()
         }
     }
 
@@ -146,7 +171,7 @@ fun SplashScreen(
     ) { unused ->
         if (PermissionHelper.hasStoragePermission(context)) {
             hasStoragePermission = true
-            triggerEngineBoot()
+            maybePromptBatteryAndBoot()
         } else {
 
             hasStoragePermission = false
@@ -167,8 +192,8 @@ fun SplashScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 val granted = PermissionHelper.hasStoragePermission(context)
                 hasStoragePermission = granted
-                if (granted) {
-                    triggerEngineBoot()
+                if (granted && !awaitingBatteryOpt) {
+                    maybePromptBatteryAndBoot()
                 }
             }
         }
@@ -189,7 +214,7 @@ fun SplashScreen(
             proceedToStoragePermission()
         } else {
             hasStoragePermission = true
-            triggerEngineBoot()
+            maybePromptBatteryAndBoot()
         }
     }
 
@@ -334,7 +359,7 @@ fun SplashScreen(
                                     proceedToStoragePermission()
                                 } else {
                                     hasStoragePermission = true
-                                    triggerEngineBoot()
+                                    maybePromptBatteryAndBoot()
                                 }
                             },
                             shape = RoundedCornerShape(8.dp)

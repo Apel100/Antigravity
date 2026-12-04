@@ -683,5 +683,9 @@
     <string name="topbar_core_update_short">Update</string>
     <string name="settings_tokens_count">%,d tokens</string>
     <string name="model_selector_reasoning">Reasoning:</string>
+    <string name="dev_battery_opt_title">Unrestricted Background Execution</string>
+    <string name="dev_battery_opt_granted">Granted · Protected from system background kill</string>
+    <string name="dev_battery_opt_restricted">Optimized · System may stop long tasks in background</string>
+    <string name="dev_btn_allow_unrestricted">Allow Unrestricted Background Usage</string>
 </resources>
 

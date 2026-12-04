@@ -244,7 +244,7 @@ object TerminalSessionManager {
 
     fun killCurrentProcess() {
         if (currentSessionName.value == AGY_SESSION_NAME && EngineExecutor.isAgyRunning()) {
-            EngineExecutor.stopAgyProcess()
+            EngineExecutor.stopUserAgyProcesses()
             appendAgyLine("^C [AGY process stopped by user]", isError = true)
             return
         }

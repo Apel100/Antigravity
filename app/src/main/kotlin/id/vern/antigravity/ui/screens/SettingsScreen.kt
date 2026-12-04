@@ -7,8 +7,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -109,7 +112,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -143,6 +150,7 @@ import id.vern.antigravity.data.AvailableModelInfo
 import id.vern.antigravity.data.SubscriptionTierType
 import id.vern.antigravity.oauth.StoredAccount
 import id.vern.antigravity.ui.components.LogViewer
+import id.vern.antigravity.util.PermissionHelper
 import id.vern.antigravity.ui.theme.AntigravityBlue
 import id.vern.antigravity.ui.theme.AntigravityGreen
 import id.vern.antigravity.ui.theme.AntigravityRed
@@ -4499,6 +4507,82 @@ fun DeveloperSettingsPage(
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(text = stringResource(R.string.dev_btn_reinstall_bootstrap))
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    val settingsLifecycleOwner = LocalLifecycleOwner.current
+                    var isBatteryUnrestricted by remember {
+                        mutableStateOf(PermissionHelper.hasBatteryOptimizationExclusion(context))
+                    }
+                    val batterySettingsLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.StartActivityForResult()
+                    ) {
+                        isBatteryUnrestricted = PermissionHelper.hasBatteryOptimizationExclusion(context)
+                    }
+                    DisposableEffect(settingsLifecycleOwner) {
+                        val obs = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) {
+                                isBatteryUnrestricted = PermissionHelper.hasBatteryOptimizationExclusion(context)
+                            }
+                        }
+                        settingsLifecycleOwner.lifecycle.addObserver(obs)
+                        onDispose { settingsLifecycleOwner.lifecycle.removeObserver(obs) }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.dev_battery_opt_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = stringResource(
+                                    if (isBatteryUnrestricted) R.string.dev_battery_opt_granted
+                                    else R.string.dev_battery_opt_restricted
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isBatteryUnrestricted) MaterialTheme.colorScheme.onSurfaceVariant else AntigravityRed
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(if (isBatteryUnrestricted) AntigravityGreen else AntigravityRed)
+                        )
+                    }
+
+                    if (!isBatteryUnrestricted) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    batterySettingsLauncher.launch(PermissionHelper.createBatteryOptimizationIntent(context))
+                                } catch (_: Exception) {
+                                    try {
+                                        batterySettingsLauncher.launch(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                    } catch (_: Exception) {
+                                        val appSettings = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                            data = Uri.parse("package:${context.packageName}")
+                                        }
+                                        batterySettingsLauncher.launch(appSettings)
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(text = stringResource(R.string.dev_btn_allow_unrestricted))
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))

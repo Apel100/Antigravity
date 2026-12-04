@@ -267,16 +267,21 @@ object AgyModelsService {
     private suspend fun runCliQuery(context: Context, args: List<String>): QueryOutcome {
         val stdout = StringBuffer()
         val stderrLines = Collections.synchronizedList(mutableListOf<String>())
+        val queryKey = "${EngineExecutor.INTERNAL_QUERY_PREFIX}${System.nanoTime()}"
         val exit = try {
             withTimeoutOrNull(QUERY_TIMEOUT_MS) {
-                EngineExecutor.executeAgy(context, args) { line, isError ->
+                EngineExecutor.executeAgy(context, args, conversationId = queryKey) { line, isError ->
                     if (isError) stderrLines.add(line) else stdout.appendLine(line)
                 }
             } ?: run {
-                EngineExecutor.stopAgyProcess()
+                EngineExecutor.stopAgyProcess(queryKey)
                 -2
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            EngineExecutor.stopAgyProcess(queryKey)
+            throw e
         } catch (e: Exception) {
+            EngineExecutor.stopAgyProcess(queryKey)
             Log.w(TAG, "CLI model query failed to launch: ${e.message}")
             return QueryOutcome(-1, "", e.message ?: "launch-failed")
         }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -24,26 +25,31 @@ class CoreServerService : Service() {
 
     companion object {
         private const val TAG = "CoreServerService"
+        private const val STARTUP_WAKELOCK_MS = 15_000L
+        private const val EXECUTION_WAKELOCK_MS = 15 * 60 * 1000L
+        private const val EXECUTION_WAKELOCK_RENEW_INTERVAL_MS = 4 * 60 * 1000L
         const val ACTION_START = "id.vern.antigravity.action.START"
         const val ACTION_STOP = "id.vern.antigravity.action.STOP"
         const val ACTION_RESTART = "id.vern.antigravity.action.RESTART"
 
         fun startService(context: Context) {
-            val intent = Intent(context, CoreServerService::class.java).apply {
+            val appContext = context.applicationContext ?: context
+            val intent = Intent(appContext, CoreServerService::class.java).apply {
                 action = ACTION_START
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
+                appContext.startForegroundService(intent)
             } else {
-                context.startService(intent)
+                appContext.startService(intent)
             }
         }
 
         fun stopService(context: Context) {
-            val intent = Intent(context, CoreServerService::class.java).apply {
+            val appContext = context.applicationContext ?: context
+            val intent = Intent(appContext, CoreServerService::class.java).apply {
                 action = ACTION_STOP
             }
-            context.startService(intent)
+            appContext.startService(intent)
         }
     }
 
@@ -63,7 +69,8 @@ class CoreServerService : Service() {
         serviceScope.launch(Dispatchers.Main.immediate) {
             ForegroundNotification.observeExecution(this@CoreServerService)
         }
-        wakeLockHolder.acquire(this, 15_000L)
+        observeExecutionWakeLock()
+        wakeLockHolder.acquire(this, STARTUP_WAKELOCK_MS)
 
         gatewayServer = SystemGatewayServer(this, 45161, wakeLockHolder)
         gatewayServer?.start()
@@ -90,15 +97,51 @@ class CoreServerService : Service() {
 
     override fun onBind(intent: Intent?): IBinder = binder
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        // android:stopWithTask="false" keeps CoreServerService alive across recents swipe;
+        // ensure foreground state and WakeLocks remain intact while agent tasks run.
+        if (ForegroundNotification.hasActiveExecutions()) {
+            wakeLockHolder.renewIfHeld(this, EXECUTION_WAKELOCK_MS)
+        }
+    }
+
     override fun onDestroy() {
         Log.i(TAG, "Destroying CoreServerService...")
         serviceScope.cancel()
         dismissNotification()
         stopBackgroundDaemon()
         gatewayServer?.stop()
-        wakeLockHolder.release()
+        wakeLockHolder.release(force = true)
         AppLogger.d("Engine", "CoreServerService stopped")
         super.onDestroy()
+    }
+
+    private fun observeExecutionWakeLock() {
+        serviceScope.launch {
+            var executionLockHeld = false
+            try {
+                ForegroundNotification.observeActiveExecutionState().collectLatest { isActive ->
+                    if (isActive) {
+                        if (!executionLockHeld) {
+                            wakeLockHolder.acquire(this@CoreServerService, EXECUTION_WAKELOCK_MS)
+                            executionLockHeld = true
+                        }
+                        while (true) {
+                            delay(EXECUTION_WAKELOCK_RENEW_INTERVAL_MS)
+                            wakeLockHolder.renewIfHeld(this@CoreServerService, EXECUTION_WAKELOCK_MS)
+                        }
+                    } else if (executionLockHeld) {
+                        wakeLockHolder.release()
+                        executionLockHeld = false
+                    }
+                }
+            } finally {
+                if (executionLockHeld) {
+                    wakeLockHolder.release()
+                }
+            }
+        }
     }
 
     private fun dismissNotification() {
@@ -116,21 +159,48 @@ class CoreServerService : Service() {
         }
     }
 
+    private fun buildDaemonProcess(command: String): ProcessBuilder? {
+        val prefixDir = File(filesDir, "usr")
+        val daemonBin = File(prefixDir, "bin/agy-daemon")
+        if (!daemonBin.canExecute()) return null
+
+        val homeDir = File(filesDir, "home").apply { mkdirs() }
+        val tmpDir = File(filesDir, "tmp").apply { mkdirs() }
+        val appDataDir = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }
+        val certFile = File(prefixDir, "etc/tls/cert.pem")
+        val devNull = File("/dev/null")
+
+        return ProcessBuilder(daemonBin.absolutePath, command).apply {
+            directory(homeDir)
+            if (devNull.exists()) {
+                redirectInput(devNull)
+                redirectOutput(ProcessBuilder.Redirect.to(devNull))
+                redirectError(ProcessBuilder.Redirect.to(devNull))
+            }
+            environment().apply {
+                put("PATH", "${prefixDir.absolutePath}/bin:${filesDir.absolutePath}/engine/bin:/system/bin")
+                put("LD_LIBRARY_PATH", "${prefixDir.absolutePath}/lib:/system/lib64")
+                put("HOME", homeDir.absolutePath)
+                put("PREFIX", prefixDir.absolutePath)
+                put("TMPDIR", tmpDir.absolutePath)
+                put("TERM", "xterm-256color")
+                put("AGY_APPLICATION_ID", packageName)
+                put("APPLICATION_ID", packageName)
+                put("ANTIGRAVITY_APP_DATA_DIR", appDataDir.absolutePath)
+                if (certFile.exists()) {
+                    put("SSL_CERT_FILE", certFile.absolutePath)
+                    put("CURL_CA_BUNDLE", certFile.absolutePath)
+                }
+            }
+        }
+    }
+
     private fun startBackgroundDaemon() {
         serviceScope.launch {
             try {
                 delay(1500)
-                val daemonBin = File(filesDir, "usr/bin/agy-daemon")
-                if (daemonBin.canExecute()) {
+                buildDaemonProcess("start")?.let { pb ->
                     Log.i(TAG, "Starting autonomous background daemon...")
-                    val homeDir = File(filesDir, "home").apply { mkdirs() }
-                    val pb = ProcessBuilder(daemonBin.absolutePath, "start")
-                    pb.directory(homeDir)
-                    pb.environment()["PATH"] = "${filesDir.absolutePath}/usr/bin:${filesDir.absolutePath}/engine/bin:/system/bin"
-                    pb.environment()["HOME"] = homeDir.absolutePath
-                    pb.environment()["PREFIX"] = "${filesDir.absolutePath}/usr"
-                    pb.environment()["AGY_APPLICATION_ID"] = packageName
-                    pb.environment()["APPLICATION_ID"] = packageName
                     pb.start()
                 }
             } catch (e: Exception) {
@@ -141,14 +211,8 @@ class CoreServerService : Service() {
 
     private fun stopBackgroundDaemon() {
         try {
-            val daemonBin = File(filesDir, "usr/bin/agy-daemon")
-            if (daemonBin.canExecute()) {
+            buildDaemonProcess("stop")?.let { pb ->
                 Log.i(TAG, "Stopping background daemon...")
-                val homeDir = File(filesDir, "home").apply { mkdirs() }
-                val pb = ProcessBuilder(daemonBin.absolutePath, "stop")
-                pb.directory(homeDir)
-                pb.environment()["PATH"] = "${filesDir.absolutePath}/usr/bin:${filesDir.absolutePath}/engine/bin:/system/bin"
-                pb.environment()["HOME"] = homeDir.absolutePath
                 val p = pb.start()
                 if (!p.waitFor(1500, TimeUnit.MILLISECONDS)) {
                     p.destroyForcibly()

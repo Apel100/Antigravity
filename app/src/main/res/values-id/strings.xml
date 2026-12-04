@@ -683,5 +683,9 @@
     <string name="topbar_core_update_short">Update</string>
     <string name="settings_tokens_count">%,d token</string>
     <string name="model_selector_reasoning">Reasoning:</string>
+    <string name="dev_battery_opt_title">Eksekusi Latar Belakang Tanpa Batas</string>
+    <string name="dev_battery_opt_granted">Diizinkan · Terlindungi dari penghentian latar belakang</string>
+    <string name="dev_battery_opt_restricted">Dioptimalkan · Sistem dapat menghentikan tugas panjang</string>
+    <string name="dev_btn_allow_unrestricted">Izinkan Latar Belakang Tanpa Batas</string>
 </resources>
 

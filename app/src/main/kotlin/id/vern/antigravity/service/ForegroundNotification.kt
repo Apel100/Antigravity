@@ -13,6 +13,7 @@ import androidx.core.app.NotificationCompat
 import id.vern.antigravity.R
 import id.vern.antigravity.ui.MainActivity
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -27,6 +28,11 @@ object ForegroundNotification {
 
     private data class ExecutionStatus(val execution: Execution, val text: String)
     private val executionStatuses = MutableStateFlow<List<ExecutionStatus>>(emptyList())
+
+    internal fun hasActiveExecutions(): Boolean = executionStatuses.value.isNotEmpty()
+
+    internal fun observeActiveExecutionState(): Flow<Boolean> =
+        executionStatuses.map { it.isNotEmpty() }.distinctUntilChanged()
 
     internal fun beginExecution(text: String): Execution {
         val execution = Execution(text)
