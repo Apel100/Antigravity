@@ -1237,9 +1237,8 @@ object CustomApiExecutor {
                     return Pair(err, false)
                 }
 
-                val res: String
                 var diffBadge: String? = null
-                try {
+                val res = try {
                     target.parentFile?.mkdirs()
                     val prevLines = if (target.exists() && target.isFile) runCatching { target.readLines(Charsets.UTF_8).size }.getOrDefault(0) else 0
                     if (append && target.exists()) {
@@ -1249,9 +1248,9 @@ object CustomApiExecutor {
                     }
                     val newLines = content.lines().size
                     diffBadge = if (append) "+$newLines -0" else "+$newLines -$prevLines"
-                    res = "Successfully ${if (append) "appended to" else "wrote"} ${target.absolutePath} (${formatBytes(target.length())}, $newLines lines)."
+                    "Successfully ${if (append) "appended to" else "wrote"} ${target.absolutePath} (${formatBytes(target.length())}, $newLines lines)."
                 } catch (e: Exception) {
-                    res = "Failed to write ${target.absolutePath}: ${e.message}"
+                    "Failed to write ${target.absolutePath}: ${e.message}"
                 }
                 onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.EDITED, title = displayName, diff = diffBadge, detail = res, filePath = target.absolutePath, isCompleted = true))
                 return Pair(res, false)
@@ -1281,25 +1280,24 @@ object CustomApiExecutor {
                     return Pair(err, false)
                 }
 
-                val res: String
                 var diffBadge: String? = null
-                try {
+                val res = try {
                     val fullText = target.readText(Charsets.UTF_8)
                     val idx = fullText.indexOf(oldText)
                     if (idx < 0) {
-                        res = "old_text was not found in ${target.absolutePath}. Read the file first and match exact text."
+                        "old_text was not found in ${target.absolutePath}. Read the file first and match exact text."
                     } else if (fullText.indexOf(oldText, idx + oldText.length) >= 0) {
-                        res = "old_text matched multiple locations in ${target.absolutePath}. Provide more surrounding context."
+                        "old_text matched multiple locations in ${target.absolutePath}. Provide more surrounding context."
                     } else {
                         val updated = fullText.replaceRange(idx, idx + oldText.length, newText)
                         target.writeText(updated, Charsets.UTF_8)
                         val added = newText.lines().size
                         val removed = oldText.lines().size
                         diffBadge = "+$added -$removed"
-                        res = "Edited ${target.absolutePath} ($diffBadge lines)."
+                        "Edited ${target.absolutePath} ($diffBadge lines)."
                     }
                 } catch (e: Exception) {
-                    res = "Failed to edit ${target.absolutePath}: ${e.message}"
+                    "Failed to edit ${target.absolutePath}: ${e.message}"
                 }
                 onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.EDITED, title = displayName, diff = diffBadge, detail = res, filePath = target.absolutePath, isCompleted = true))
                 return Pair(res, false)
