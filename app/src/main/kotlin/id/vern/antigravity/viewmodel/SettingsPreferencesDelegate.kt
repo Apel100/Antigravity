@@ -107,6 +107,9 @@ class SettingsPreferencesDelegate {
     private val mutableBrowserAllowlist = MutableStateFlow("")
     val browserAllowlist: StateFlow<String> = mutableBrowserAllowlist.asStateFlow()
 
+    private val mutableContextMemoryMode = MutableStateFlow(id.vern.antigravity.service.ProjectContextMemoryService.MEMORY_MODE_PC_CLEAN)
+    val contextMemoryMode: StateFlow<String> = mutableContextMemoryMode.asStateFlow()
+
     private val mutableProjectOverrides = MutableStateFlow<Map<String, ProjectOverrides>>(emptyMap())
     val projectOverrides: StateFlow<Map<String, ProjectOverrides>> = mutableProjectOverrides.asStateFlow()
 
@@ -168,6 +171,10 @@ class SettingsPreferencesDelegate {
         val knowledgeWork = prefs.getBoolean(AntigravityViewModel.KEY_KNOWLEDGE_WORK_LAYOUT, false)
         val agentName = prefs.getString(AntigravityViewModel.KEY_ACTIVE_AGENT, "") ?: ""
         val allowlist = prefs.getString(AntigravityViewModel.KEY_BROWSER_ALLOWLIST, "") ?: ""
+        val memoryMode = prefs.getString(
+            AntigravityViewModel.KEY_CONTEXT_MEMORY_MODE,
+            id.vern.antigravity.service.ProjectContextMemoryService.MEMORY_MODE_PC_CLEAN
+        ) ?: id.vern.antigravity.service.ProjectContextMemoryService.MEMORY_MODE_PC_CLEAN
         val overridesJson = prefs.getString(AntigravityViewModel.KEY_PROJECT_OVERRIDES, "{}") ?: "{}"
 
         mutableAppearanceConfig.value = AppearanceConfig(
@@ -227,6 +234,7 @@ class SettingsPreferencesDelegate {
         mutableKnowledgeWorkLayout.value = knowledgeWork
         mutableActiveAgent.value = agentName
         mutableBrowserAllowlist.value = allowlist
+        mutableContextMemoryMode.value = memoryMode
         mutableProjectOverrides.value = decodeProjectOverrides(overridesJson)
 
         if (!savedWorkspace.isNullOrBlank() && File(savedWorkspace).exists()) {
@@ -565,6 +573,13 @@ class SettingsPreferencesDelegate {
         val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(AntigravityViewModel.KEY_BROWSER_ALLOWLIST, allowlist).apply()
         onLog("Browser", "Browser domain allowlist updated")
+    }
+
+    fun setContextMemoryMode(context: Context, mode: String, onLog: (String, String) -> Unit) {
+        mutableContextMemoryMode.value = mode
+        val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(AntigravityViewModel.KEY_CONTEXT_MEMORY_MODE, mode).apply()
+        onLog("Settings", "Context memory mode set to: $mode")
     }
 
     fun setProjectOverride(context: Context, override: ProjectOverrides, onLog: (String, String) -> Unit) {

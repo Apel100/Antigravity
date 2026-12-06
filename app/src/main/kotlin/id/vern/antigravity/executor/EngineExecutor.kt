@@ -1351,9 +1351,12 @@ object EngineExecutor {
                 return@withContext ACP_UNAVAILABLE
             }
 
-            // 2. Resume or create session
+            // 2. Resume or load or create session
             var sessionResp: JSONObject? = null
             var wasResumedSession = false
+            val supportsLoadSession = initResp.optJSONObject("result")
+                ?.optJSONObject("agentCapabilities")
+                ?.optBoolean("loadSession", false) == true
             if (!sessionToResume.isNullOrBlank()) {
                 val resumeId = acpSession.nextRpcId.getAndIncrement()
                 sendRpc(resumeId, "session/resume", JSONObject().apply {
@@ -1367,6 +1370,20 @@ object EngineExecutor {
                     wasResumedSession = true
                     activeSessionId = resumed.optJSONObject("result")?.optString("sessionId")
                         ?.ifBlank { sessionToResume } ?: sessionToResume
+                } else if (supportsLoadSession) {
+                    val loadId = acpSession.nextRpcId.getAndIncrement()
+                    sendRpc(loadId, "session/load", JSONObject().apply {
+                        put("sessionId", sessionToResume)
+                        put("cwd", targetCwd.absolutePath)
+                        put("mcpServers", JSONArray())
+                    })
+                    val loaded = readUntilResponse(loadId)
+                    if (loaded != null && !loaded.has("error")) {
+                        sessionResp = loaded
+                        wasResumedSession = true
+                        activeSessionId = loaded.optJSONObject("result")?.optString("sessionId")
+                            ?.ifBlank { sessionToResume } ?: sessionToResume
+                    }
                 }
             }
             if (sessionResp == null) {

@@ -32,6 +32,76 @@ class UpdateChecker(private val context: Context) {
         const val OTA_NOTIFICATION_ID = 1009
         const val GITHUB_OWNER = "Apel100"
         const val GITHUB_REPO = "Antigravity"
+
+        private val SEMVER_TAG_REGEX = Regex("""^v?(\d+(?:\.\d+)+)(?:[-+].*)?$""", RegexOption.IGNORE_CASE)
+        private val ATOM_ENTRY_REGEX = Regex("""<entry>([\s\S]*?)</entry>""")
+        private val ATOM_LINK_TAG_REGEX = Regex("""href=["'][^"']*?/releases/tag/([^"'?#<]+)["']""")
+        private val ATOM_ID_TAG_REGEX = Regex("""<id>[^<]*?/tag/([^<]+)</id>""")
+        private val ATOM_CONTENT_REGEX = Regex("""<content[^>]*>([\s\S]*?)</content>""")
+
+        fun isSemverTag(tag: String): Boolean = SEMVER_TAG_REGEX.matches(tag.trim())
+
+        fun isNewerVersion(currentVersion: String, remoteVersion: String): Boolean {
+            val cleanRemote = SEMVER_TAG_REGEX.find(remoteVersion.trim())?.groupValues?.getOrNull(1) ?: return false
+            val cleanCurrent = SEMVER_TAG_REGEX.find(currentVersion.trim())?.groupValues?.getOrNull(1)
+                ?: currentVersion.lowercase().replace("v", "").trim()
+            val currentParts = cleanCurrent.split(".")
+            val remoteParts = cleanRemote.split(".")
+            val maxLength = maxOf(currentParts.size, remoteParts.size)
+            for (i in 0 until maxLength) {
+                val currentPart = currentParts.getOrNull(i)?.toIntOrNull() ?: 0
+                val remotePart = remoteParts.getOrNull(i)?.toIntOrNull() ?: 0
+                if (remotePart > currentPart) return true
+                if (remotePart < currentPart) return false
+            }
+            return false
+        }
+
+        fun parseAtomLatestSemverRelease(atomXml: String): Pair<String, String>? {
+            var bestTag: String? = null
+            var bestBody = ""
+            for (match in ATOM_ENTRY_REGEX.findAll(atomXml)) {
+                val entryXml = match.groupValues[1]
+                val tag = ATOM_LINK_TAG_REGEX.find(entryXml)?.groupValues?.getOrNull(1)
+                    ?: ATOM_ID_TAG_REGEX.find(entryXml)?.groupValues?.getOrNull(1)
+                    ?: continue
+                if (!isSemverTag(tag)) continue
+                if (bestTag == null || isNewerVersion(bestTag, tag)) {
+                    bestTag = tag
+                    val rawContent = ATOM_CONTENT_REGEX.find(entryXml)?.groupValues?.getOrNull(1).orEmpty()
+                    bestBody = decodeHtmlSummary(rawContent)
+                }
+            }
+            return bestTag?.let { Pair(it, bestBody) }
+        }
+
+        fun extractApkUrlFromExpandedAssets(html: String, owner: String, repo: String, tagName: String): Pair<String, String>? {
+            val regex = Regex("""href=["'](/${Regex.escape(owner)}/${Regex.escape(repo)}/releases/download/[^"']+\.apk)["']""", RegexOption.IGNORE_CASE)
+            val path = regex.find(html)?.groupValues?.getOrNull(1) ?: return null
+            val fullUrl = "https://github.com$path"
+            val fileName = path.substringAfterLast('/').ifBlank { "Antigravity-$tagName.apk" }
+            return Pair(fullUrl, fileName)
+        }
+
+        private fun decodeHtmlSummary(encoded: String): String {
+            val unescaped = encoded
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+            return unescaped
+                .replace(Regex("</?(?:li|p|br|h[1-6]|tr)[^>]*>", RegexOption.IGNORE_CASE), "\n")
+                .replace(Regex("<[^>]+>"), "")
+                .replace(Regex("\n{3,}"), "\n\n")
+                .trim()
+        }
+    }
+
+    sealed class OtaCheckOutcome {
+        data class Available(val info: UpdateInfo) : OtaCheckOutcome()
+        object UpToDate : OtaCheckOutcome()
+        data class Error(val message: String, val isRateLimited: Boolean = false) : OtaCheckOutcome()
     }
 
     private fun fetchGitHubApi(apiUrl: String): Pair<Int, String?> {
@@ -47,32 +117,50 @@ class UpdateChecker(private val context: Context) {
     suspend fun checkForUpdates(
         currentVersion: String,
         isManualCheck: Boolean = false
-    ): UpdateInfo? = withContext(Dispatchers.IO) {
+    ): UpdateInfo? {
+        return when (val outcome = checkForUpdatesDetailed(currentVersion)) {
+            is OtaCheckOutcome.Available -> outcome.info
+            else -> null
+        }
+    }
+
+    suspend fun checkForUpdatesDetailed(
+        currentVersion: String
+    ): OtaCheckOutcome = withContext(Dispatchers.IO) {
         val owner = GITHUB_OWNER
         val repo = GITHUB_REPO
 
         var foundReleaseObj: JSONObject? = null
+        var sawRateLimit = false
+        var lastHttpCode = -1
 
         val latestUrl = "https://api.github.com/repos/$owner/$repo/releases/latest"
         val (codeLatest, bodyLatest) = fetchGitHubApi(latestUrl)
+        lastHttpCode = codeLatest
+        if (codeLatest == 403) sawRateLimit = true
 
         if (codeLatest == HttpURLConnection.HTTP_OK && !bodyLatest.isNullOrBlank()) {
             try {
-                foundReleaseObj = JSONObject(bodyLatest)
+                val obj = JSONObject(bodyLatest)
+                if (isSemverTag(obj.optString("tag_name", ""))) {
+                    foundReleaseObj = obj
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Parse error for latest release: ${e.localizedMessage}")
             }
         }
 
         if (foundReleaseObj == null) {
-            val listUrl = "https://api.github.com/repos/$owner/$repo/releases?per_page=5"
+            val listUrl = "https://api.github.com/repos/$owner/$repo/releases?per_page=8"
             val (codeList, bodyList) = fetchGitHubApi(listUrl)
+            lastHttpCode = codeList
+            if (codeList == 403) sawRateLimit = true
             if (codeList == HttpURLConnection.HTTP_OK && !bodyList.isNullOrBlank()) {
                 try {
                     val array = JSONArray(bodyList)
                     for (i in 0 until array.length()) {
                         val r = array.getJSONObject(i)
-                        if (!r.optBoolean("draft", false)) {
+                        if (!r.optBoolean("draft", false) && isSemverTag(r.optString("tag_name", ""))) {
                             foundReleaseObj = r
                             break
                         }
@@ -83,56 +171,93 @@ class UpdateChecker(private val context: Context) {
             }
         }
 
-        if (foundReleaseObj == null) {
-            return@withContext null
-        }
+        if (foundReleaseObj != null) {
+            try {
+                val tagName = foundReleaseObj.getString("tag_name")
+                val body = foundReleaseObj.optString("body", "")
+                val assets = foundReleaseObj.optJSONArray("assets") ?: JSONArray()
 
-        try {
-            val tagName = foundReleaseObj.getString("tag_name")
-            val body = foundReleaseObj.optString("body", "")
-            val assets = foundReleaseObj.optJSONArray("assets") ?: JSONArray()
+                var downloadUrl = ""
+                var originalFileName = ""
 
-            var downloadUrl = ""
-            var originalFileName = ""
-
-            for (i in 0 until assets.length()) {
-                val asset = assets.getJSONObject(i)
-                val name = asset.optString("name", "")
-                if (name.endsWith(".apk", ignoreCase = true)) {
-                    val assetApiUrl = asset.optString("url")
-                    val browserDownloadUrl = asset.optString("browser_download_url")
-                    downloadUrl = if (browserDownloadUrl.isNotBlank()) browserDownloadUrl else assetApiUrl
-                    originalFileName = name
-                    break
+                for (i in 0 until assets.length()) {
+                    val asset = assets.getJSONObject(i)
+                    val name = asset.optString("name", "")
+                    if (name.endsWith(".apk", ignoreCase = true)) {
+                        val assetApiUrl = asset.optString("url")
+                        val browserDownloadUrl = asset.optString("browser_download_url")
+                        downloadUrl = if (browserDownloadUrl.isNotBlank()) browserDownloadUrl else assetApiUrl
+                        originalFileName = name
+                        break
+                    }
                 }
-            }
 
-            if (downloadUrl.isBlank()) {
-                return@withContext null
+                if (downloadUrl.isNotBlank()) {
+                    if (!isNewerVersion(currentVersion, tagName)) {
+                        return@withContext OtaCheckOutcome.UpToDate
+                    }
+                    val finalFileName = originalFileName.ifBlank {
+                        downloadUrl.substringAfterLast("/").substringBefore("?").ifBlank { "antigravity-update-$tagName.apk" }
+                    }
+                    val updateInfo = UpdateInfo(
+                        version = tagName,
+                        changelog = body,
+                        downloadUrl = downloadUrl,
+                        fileName = finalFileName
+                    )
+                    showUpdateNotification(updateInfo)
+                    return@withContext OtaCheckOutcome.Available(updateInfo)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "OTA check parse error", e)
             }
-
-            if (!isNewerVersion(currentVersion, tagName)) {
-                return@withContext null
-            }
-
-            val finalFileName = if (originalFileName.isNotBlank()) {
-                originalFileName
-            } else {
-                downloadUrl.substringAfterLast("/").substringBefore("?").ifBlank { "antigravity-update-$tagName.apk" }
-            }
-
-            val updateInfo = UpdateInfo(
-                version = tagName,
-                changelog = body,
-                downloadUrl = downloadUrl,
-                fileName = finalFileName
-            )
-            showUpdateNotification(updateInfo)
-            return@withContext updateInfo
-        } catch (e: Exception) {
-            Log.e(TAG, "OTA check parse error", e)
-            return@withContext null
         }
+
+        // Fallback via public GitHub Atom feed & expanded_assets HTML (not subject to 60/hr API rate limit)
+        val atomUrl = "https://github.com/$owner/$repo/releases.atom"
+        val (atomCode, atomBody) = NetworkDownloader.httpGetString(
+            url = atomUrl,
+            headers = mapOf("Accept" to "application/atom+xml, application/xml, text/xml"),
+            userAgent = "Antigravity-OTA-Checker",
+            connectTimeout = 15000,
+            readTimeout = 15000
+        )
+        if (atomCode == HttpURLConnection.HTTP_OK && !atomBody.isNullOrBlank()) {
+            val webMeta = parseAtomLatestSemverRelease(atomBody)
+            if (webMeta != null) {
+                val (tagName, changelog) = webMeta
+                if (!isNewerVersion(currentVersion, tagName)) {
+                    return@withContext OtaCheckOutcome.UpToDate
+                }
+                val assetsHtmlUrl = "https://github.com/$owner/$repo/releases/expanded_assets/$tagName"
+                val (assetsCode, assetsHtml) = NetworkDownloader.httpGetString(
+                    url = assetsHtmlUrl,
+                    userAgent = "Antigravity-OTA-Checker",
+                    connectTimeout = 15000,
+                    readTimeout = 15000
+                )
+                val resolvedApk = if (assetsCode == HttpURLConnection.HTTP_OK && !assetsHtml.isNullOrBlank()) {
+                    extractApkUrlFromExpandedAssets(assetsHtml, owner, repo, tagName)
+                } else null
+                val dlUrl = resolvedApk?.first ?: "https://github.com/$owner/$repo/releases/download/$tagName/Antigravity-$tagName.apk"
+                val fileName = resolvedApk?.second ?: "Antigravity-$tagName.apk"
+                val updateInfo = UpdateInfo(
+                    version = tagName,
+                    changelog = changelog,
+                    downloadUrl = dlUrl,
+                    fileName = fileName
+                )
+                showUpdateNotification(updateInfo)
+                return@withContext OtaCheckOutcome.Available(updateInfo)
+            }
+        }
+
+        val errMsg = if (sawRateLimit) {
+            "GitHub API rate limit exceeded (HTTP 403) and web fallback unavailable (HTTP $atomCode)."
+        } else {
+            "Unable to reach GitHub releases (API $lastHttpCode / Web $atomCode)."
+        }
+        return@withContext OtaCheckOutcome.Error(errMsg, isRateLimited = sawRateLimit)
     }
 
     fun showUpdateNotification(updateInfo: UpdateInfo, force: Boolean = false) {
@@ -285,25 +410,6 @@ class UpdateChecker(private val context: Context) {
             context.startActivity(installIntent)
         } catch (e: Exception) {
             Log.e(TAG, "OTA install error: ${e.localizedMessage}", e)
-        }
-    }
-
-    private fun isNewerVersion(currentVersion: String, remoteVersion: String): Boolean {
-        try {
-            val cleanCurrent = currentVersion.lowercase().replace("v", "")
-            val cleanRemote = remoteVersion.lowercase().replace("v", "")
-            val currentParts = cleanCurrent.split(".")
-            val remoteParts = cleanRemote.split(".")
-            val maxLength = maxOf(currentParts.size, remoteParts.size)
-            for (i in 0 until maxLength) {
-                val currentPart = if (i < currentParts.size) currentParts[i].toIntOrNull() ?: 0 else 0
-                val remotePart = if (i < remoteParts.size) remoteParts[i].toIntOrNull() ?: 0 else 0
-                if (remotePart > currentPart) return true
-                else if (remotePart < currentPart) return false
-            }
-            return false
-        } catch (e: Exception) {
-            return remoteVersion.replace("v", "") > currentVersion.replace("v", "")
         }
     }
 

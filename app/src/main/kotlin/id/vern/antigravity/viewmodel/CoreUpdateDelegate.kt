@@ -25,16 +25,24 @@ object CoreUpdateDelegate {
             }
             val currentVersion = pInfo.versionName ?: "1.0.0"
             val checker = UpdateChecker(context)
-            val info = checker.checkForUpdates(currentVersion, isManualCheck = isManualCheck)
-            if (info != null) {
-                AppUpdateState.Available(info)
-            } else {
-                if (isManualCheck) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, context.getString(R.string.ota_check_up_to_date), Toast.LENGTH_SHORT).show()
+            when (val outcome = checker.checkForUpdatesDetailed(currentVersion)) {
+                is UpdateChecker.OtaCheckOutcome.Available -> AppUpdateState.Available(outcome.info)
+                is UpdateChecker.OtaCheckOutcome.UpToDate -> {
+                    if (isManualCheck) {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(context, context.getString(R.string.ota_check_up_to_date), Toast.LENGTH_SHORT).show()
+                        }
                     }
+                    null
                 }
-                null
+                is UpdateChecker.OtaCheckOutcome.Error -> {
+                    if (isManualCheck) {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    null
+                }
             }
         } catch (e: Exception) {
             Log.w("CoreUpdateDelegate", "Failed checking OTA updates: ${e.message}")

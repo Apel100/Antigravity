@@ -982,6 +982,7 @@ fun GeneralSettingsPage(
 
     val queuedMode by viewModel.queuedMessagesMode.collectAsStateWithLifecycle()
     val notifyOnCompletion by viewModel.notifyOnCompletion.collectAsStateWithLifecycle()
+    val contextMemoryMode by viewModel.contextMemoryMode.collectAsStateWithLifecycle()
     val securityPreset by viewModel.securityPreset.collectAsStateWithLifecycle()
     val planReviewPolicy by viewModel.planReviewPolicy.collectAsStateWithLifecycle()
     val browserJsPolicy by viewModel.browserJsPolicy.collectAsStateWithLifecycle()
@@ -1079,6 +1080,65 @@ fun GeneralSettingsPage(
                                     "Sends follow-up messages straight into the active turn so the agent reads and analyzes both without stopping."
                                 } else {
                                     "Holds follow-up messages in the queue until the current turn finishes completely."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            Spacer(modifier = Modifier.height(14.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            Text(
+                                text = "Context Memory Injection",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .padding(2.dp)
+                            ) {
+                                listOf(
+                                    id.vern.antigravity.service.ProjectContextMemoryService.MEMORY_MODE_PC_CLEAN to "PC Clean",
+                                    id.vern.antigravity.service.ProjectContextMemoryService.MEMORY_MODE_SMART_FULL to "Smart Full",
+                                    id.vern.antigravity.service.ProjectContextMemoryService.MEMORY_MODE_OFF to "Off"
+                                ).forEach { (modeKey, label) ->
+                                    val selected = contextMemoryMode.equals(modeKey, ignoreCase = true)
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { viewModel.setContextMemoryMode(context, modeKey) }
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = when {
+                                    contextMemoryMode.equals(id.vern.antigravity.service.ProjectContextMemoryService.MEMORY_MODE_OFF, true) ->
+                                        "Zero automatic prompt memory injection (relies strictly on native ACP session/resume)."
+                                    contextMemoryMode.equals(id.vern.antigravity.service.ProjectContextMemoryService.MEMORY_MODE_SMART_FULL, true) ->
+                                        "Injects cross-chat project summary and 10-minute idle continuity refreshes."
+                                    else ->
+                                        "Matches PC token usage: zero extra prompt injection on resumed or new chats, with automatic compact recovery if a session crashes."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant

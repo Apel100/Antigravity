@@ -234,6 +234,7 @@ class AntigravityViewModel : ViewModel() {
         const val KEY_KNOWLEDGE_WORK_LAYOUT = "ag_knowledge_work_layout"
         const val KEY_ACTIVE_AGENT = "ag_active_agent"
         const val KEY_BROWSER_ALLOWLIST = "ag_browser_allowlist"
+        const val KEY_CONTEXT_MEMORY_MODE = "ag_context_memory_mode"
         const val KEY_PROJECT_OVERRIDES = "ag_project_overrides"
         const val KEY_USER_PROJECTS = "ag_user_projects"
         const val KEY_CONVERSATION_HISTORY = "ag_conversation_history"
@@ -322,6 +323,7 @@ class AntigravityViewModel : ViewModel() {
     val knowledgeWorkLayout: StateFlow<Boolean> = settingsPreferencesDelegate.knowledgeWorkLayout
     val activeAgent: StateFlow<String> = settingsPreferencesDelegate.activeAgent
     val browserAllowlist: StateFlow<String> = settingsPreferencesDelegate.browserAllowlist
+    val contextMemoryMode: StateFlow<String> = settingsPreferencesDelegate.contextMemoryMode
     val projectOverrides: StateFlow<Map<String, ProjectOverrides>> = settingsPreferencesDelegate.projectOverrides
     val permissionState: StateFlow<PermissionGrantsState> = settingsPreferencesDelegate.permissionState
     val installedRulesList: StateFlow<List<RuleItem>> = settingsPreferencesDelegate.installedRulesList
@@ -919,6 +921,9 @@ class AntigravityViewModel : ViewModel() {
 
     fun setBrowserAllowlist(context: Context, allowlist: String) =
         settingsPreferencesDelegate.setBrowserAllowlist(context, allowlist, ::addLog)
+
+    fun setContextMemoryMode(context: Context, mode: String) =
+        settingsPreferencesDelegate.setContextMemoryMode(context, mode, ::addLog)
 
     fun setProjectOverride(context: Context, override: ProjectOverrides) =
         settingsPreferencesDelegate.setProjectOverride(context, override, ::addLog)
@@ -4061,8 +4066,9 @@ class AntigravityViewModel : ViewModel() {
                         }
                     }
 
+                        val memoryModeSnapshot = uiVm().contextMemoryMode.value
                         val promptDecoratorForTurn: ((Boolean) -> String)? = if (currentTurn == 1) {
-                            { wasResumed -> turnContextPrep.decoratePrompt(currentPrompt, wasResumed) }
+                            { wasResumed -> turnContextPrep.decoratePrompt(currentPrompt, wasResumed, memoryModeSnapshot) }
                         } else null
 
                         exitCode = EngineExecutor.executeAgyAcpTurn(
@@ -4524,6 +4530,14 @@ class AntigravityViewModel : ViewModel() {
         var lastStepUpdateMs = 0L
         var lastDiskCheckpointMs = maybeSaveExecutionCheckpoint(appContext, convId, 0L, minIntervalMs = 0L)
 
+        val customMemMode = vm.contextMemoryMode.value
+        val customProjMemory = when {
+            customMemMode.equals(ProjectContextMemoryService.MEMORY_MODE_OFF, ignoreCase = true) -> null
+            customMemMode.equals(ProjectContextMemoryService.MEMORY_MODE_PC_CLEAN, ignoreCase = true) -> {
+                if (priorMessagesBeforeCurrentTurn.isEmpty()) null else turnContextPrep.projectMemory.take(1500).takeIf { it.isNotBlank() }
+            }
+            else -> turnContextPrep.projectMemory.takeIf { it.isNotBlank() }
+        }
         val result = CustomApiExecutor.executeTurn(
             context = appContext,
             baseUrl = baseUrl,
@@ -4535,7 +4549,7 @@ class AntigravityViewModel : ViewModel() {
             attachments = attachments,
             workingDir = validWsDir,
             securityPreset = currentSec,
-            projectMemoryContext = turnContextPrep.projectMemory.takeIf { it.isNotBlank() },
+            projectMemoryContext = customProjMemory,
             conversationId = convId,
             nonWorkspaceFileAccess = nonWsPolicy,
             internetAccess = netPolicy,

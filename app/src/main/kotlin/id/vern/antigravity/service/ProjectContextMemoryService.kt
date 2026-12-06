@@ -30,9 +30,15 @@ object ProjectContextMemoryService {
     private const val DIR_CONVERSATIONS = "conversations"
     private const val DIR_PROJECTS = "projects"
 
+    const val MEMORY_MODE_PC_CLEAN = "pc_clean"
+    const val MEMORY_MODE_SMART_FULL = "smart_full"
+    const val MEMORY_MODE_OFF = "off"
+
     private const val RECENT_DETAILED_TURNS = 5
     private const val MAX_CONVERSATION_MEMORY_CHARS = 7_500
     private const val MAX_PROJECT_MEMORY_CHARS = 6_500
+    private const val MAX_PC_RECOVERY_CONV_CHARS = 3_500
+    private const val MAX_PC_RECOVERY_PROJ_CHARS = 1_500
     private const val MAX_PROJECT_CONV_ENTRIES = 12
     private const val MAX_PROJECT_FILES = 28
     private const val IDLE_CONTEXT_REMINDER_THRESHOLD_MS = 10 * 60 * 1000L
@@ -73,7 +79,55 @@ object ProjectContextMemoryService {
         val wasInterrupted: Boolean,
         val projectUpdatedByOtherConv: Boolean
     ) {
-        fun decoratePrompt(rawPrompt: String, wasResumedSession: Boolean): String {
+        fun decoratePrompt(
+            rawPrompt: String,
+            wasResumedSession: Boolean,
+            memoryMode: String = MEMORY_MODE_PC_CLEAN
+        ): String {
+            if (memoryMode.equals(MEMORY_MODE_OFF, ignoreCase = true)) {
+                return rawPrompt
+            }
+            if (!memoryMode.equals(MEMORY_MODE_SMART_FULL, ignoreCase = true)) {
+                // PC Clean + Crash Recovery: 0 extra tokens on normal resumed or brand-new chats;
+                // compact recovery summary ONLY when session resume failed on an existing chat or mid-turn crashed.
+                if (wasResumedSession) {
+                    if (!wasInterrupted || !hasPriorTurns || conversationMemory.isBlank()) {
+                        return rawPrompt
+                    }
+                    return buildString {
+                        appendLine("[CONTEXT CONTINUITY REFRESH]")
+                        appendLine("Resuming conversation (the previous turn was interrupted before completion). Latest verified state:")
+                        appendLine()
+                        appendLine("<conversation_living_history>")
+                        appendLine(extractRecentConversationSlice(conversationMemory, maxChars = 2_400))
+                        appendLine("</conversation_living_history>")
+                        appendLine()
+                        appendLine("[CURRENT USER REQUEST]")
+                        append(rawPrompt)
+                    }
+                }
+                if (!hasPriorTurns || conversationMemory.isBlank()) {
+                    return rawPrompt
+                }
+                return buildString {
+                    appendLine("[AUTOMATIC SESSION RECOVERY — DO NOT ASK USER TO REPEAT]")
+                    appendLine("Continuing existing conversation in `$resolvedProjectPath` after ACP session reset. Prior verified history:")
+                    appendLine()
+                    appendLine("<conversation_living_history>")
+                    appendLine(extractRecentConversationSlice(conversationMemory, maxChars = MAX_PC_RECOVERY_CONV_CHARS))
+                    appendLine("</conversation_living_history>")
+                    if (projectMemory.isNotBlank()) {
+                        appendLine()
+                        appendLine("<project_living_history>")
+                        appendLine(projectMemory.trim().take(MAX_PC_RECOVERY_PROJ_CHARS))
+                        appendLine("</project_living_history>")
+                    }
+                    appendLine()
+                    appendLine("[CURRENT USER REQUEST]")
+                    append(rawPrompt)
+                }
+            }
+
             if (!wasResumedSession) {
                 val hasConvMem = hasPriorTurns && conversationMemory.isNotBlank()
                 val hasProjMem = projectMemory.isNotBlank()
