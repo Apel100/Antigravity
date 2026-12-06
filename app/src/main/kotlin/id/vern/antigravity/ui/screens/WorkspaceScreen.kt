@@ -122,6 +122,11 @@ fun WorkspaceScreen(
     val layoutDirection = LocalLayoutDirection.current
     var activeView by remember { mutableStateOf(ActiveToolView.CHAT) }
     val selectedModel by viewModel.selectedModel.collectAsStateWithLifecycle()
+    val selectedModelCliId by viewModel.selectedModelCliId.collectAsStateWithLifecycle()
+    val customApiEnabled by viewModel.customApiEnabled.collectAsStateWithLifecycle()
+    val customApiBaseUrl by viewModel.customApiBaseUrl.collectAsStateWithLifecycle()
+    val customApiKey by viewModel.customApiKey.collectAsStateWithLifecycle()
+    val customApiModels by viewModel.customApiModels.collectAsStateWithLifecycle()
     val thinkingBudget by viewModel.thinkingBudget.collectAsStateWithLifecycle()
     val userQuotaSummary by viewModel.userQuotaSummary.collectAsStateWithLifecycle()
     val codeAssistTier by viewModel.codeAssistTier.collectAsStateWithLifecycle()
@@ -143,6 +148,7 @@ fun WorkspaceScreen(
     var openDrawerTrigger by remember { mutableIntStateOf(0) }
     var openSettingsTrigger by remember { mutableIntStateOf(0) }
     var isSettingsSheetOpen by remember { mutableStateOf(false) }
+    var settingsInitialPage by remember { mutableStateOf(SettingsPage.MAIN) }
 
     val openTabs by viewModel.openEditorTabs.collectAsStateWithLifecycle()
     val activeTabId by viewModel.activeEditorTabId.collectAsStateWithLifecycle()
@@ -756,7 +762,11 @@ fun WorkspaceScreen(
                     ActiveToolView.SETTINGS -> {
                         SettingsScreen(
                             viewModel = viewModel,
-                            onNavigateBack = { activeView = ActiveToolView.CHAT }
+                            initialPage = settingsInitialPage,
+                            onNavigateBack = {
+                                settingsInitialPage = SettingsPage.MAIN
+                                activeView = ActiveToolView.CHAT
+                            }
                         )
                     }
                 }
@@ -772,6 +782,16 @@ fun WorkspaceScreen(
             codeAssistTier = codeAssistTier,
             cliModels = cliModels,
             modelsErrorMessage = quotaErrorMessage,
+            selectedModelCliId = selectedModelCliId,
+            customApiEnabled = customApiEnabled,
+            customApiConfigured = customApiKey.isNotBlank(),
+            customApiBaseUrl = customApiBaseUrl,
+            customApiModels = customApiModels,
+            onOpenCustomApiSettings = {
+                showModelDialog = false
+                settingsInitialPage = SettingsPage.MODELS_AND_USAGE
+                activeView = ActiveToolView.SETTINGS
+            },
             onModelSelected = { model, thinking, cliId ->
                 viewModel.setModel(context, model, thinking, cliId)
                 showModelDialog = false

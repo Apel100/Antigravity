@@ -29,6 +29,7 @@ import android.widget.Toast
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
@@ -74,6 +75,7 @@ import id.vern.antigravity.data.ModelAvailability
 import id.vern.antigravity.data.UserQuotaSummary
 import id.vern.antigravity.service.AgyModelsService
 import id.vern.antigravity.service.CliModel
+import id.vern.antigravity.service.CustomApiModelsService
 import id.vern.antigravity.ui.theme.AntigravityBlue
 import id.vern.antigravity.ui.theme.AntigravityGreen
 
@@ -217,6 +219,12 @@ fun ModelSelectorDialog(
     codeAssistTier: CodeAssistTier? = null,
     cliModels: List<CliModel> = emptyList(),
     modelsErrorMessage: String? = null,
+    selectedModelCliId: String? = null,
+    customApiEnabled: Boolean = false,
+    customApiConfigured: Boolean = false,
+    customApiBaseUrl: String = "",
+    customApiModels: List<String> = emptyList(),
+    onOpenCustomApiSettings: (() -> Unit)? = null,
     onModelSelected: (model: String, thinking: String, cliId: String?) -> Unit,
     onDismissRequest: () -> Unit
 ) {
@@ -227,6 +235,7 @@ fun ModelSelectorDialog(
     val displayedModels = remember(cliModels) {
         cliModels.toDisplayAiModels()
     }
+    val isCustomActive = CustomApiModelsService.isCustomModelId(selectedModelCliId)
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
@@ -293,11 +302,20 @@ fun ModelSelectorDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (displayedModels.isNotEmpty() && customApiEnabled && customApiModels.isNotEmpty()) {
+                        Text(
+                            text = "Antigravity Models",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+                        )
+                    }
                     displayedModels.forEach { model ->
-                        val isSelected = model.id.equals(selectedModel, ignoreCase = true) ||
+                        val isSelected = !isCustomActive && (model.id.equals(selectedModel, ignoreCase = true) ||
                                 model.name.equals(selectedModel, ignoreCase = true) ||
                                 model.cliId == selectedModel ||
-                                model.effortCliIds.values.contains(selectedModel)
+                                model.effortCliIds.values.contains(selectedModel))
                         val quotaModel = remember(model.id, userQuotaSummary) {
                             userQuotaSummary?.availableModels?.firstOrNull { it.matches(model.id) }
                         }
@@ -490,6 +508,142 @@ fun ModelSelectorDialog(
                             }
                         }
                     }
+
+                    if (customApiEnabled && customApiModels.isNotEmpty()) {
+                        if (displayedModels.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp)
+                        ) {
+                            Text(
+                                text = "Custom API Models",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = AntigravityBlue
+                            )
+                            val hostLabel = customApiBaseUrl
+                                .removePrefix("https://")
+                                .removePrefix("http://")
+                                .trimEnd('/')
+                            if (hostLabel.isNotBlank()) {
+                                Text(
+                                    text = hostLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (!customApiConfigured) {
+                            Text(
+                                text = "API key not set yet. Tap Custom API Settings below to add your key.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(bottom = 4.dp)
+                            )
+                        }
+                        customApiModels.forEach { customModelId ->
+                            val customCliId = CustomApiModelsService.toCustomCliId(customModelId)
+                            val isCustomSelected = selectedModelCliId == customCliId ||
+                                (isCustomActive && selectedModel.equals(customModelId, ignoreCase = true))
+                            val lower = customModelId.lowercase()
+                            val iconRes = when {
+                                lower.contains("claude") || lower.contains("anthropic") -> R.drawable.ic_model_claude
+                                lower.contains("gemini") -> R.drawable.ic_model_gemini
+                                lower.contains("gpt") || lower.contains("astra") || lower.contains("openai") -> R.drawable.ic_model_gpt
+                                else -> null
+                            }
+                            Card(
+                                shape = RoundedCornerShape(10.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isCustomSelected) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                ),
+                                border = if (isCustomSelected) BorderStroke(1.dp, AntigravityBlue.copy(alpha = 0.7f))
+                                else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        if (customApiConfigured) {
+                                            onModelSelected(customModelId, "", customCliId)
+                                        } else {
+                                            Toast.makeText(
+                                                context,
+                                                "Please enter your Custom API key first",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            onOpenCustomApiSettings?.invoke()
+                                        }
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp)
+                                ) {
+                                    if (iconRes != null) {
+                                        Icon(
+                                            painter = painterResource(iconRes),
+                                            contentDescription = null,
+                                            tint = if (isCustomSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Speed,
+                                            contentDescription = null,
+                                            tint = if (isCustomSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = customModelId,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        val note = when {
+                                            customModelId.equals("ccmax-claude-opus-5.5", ignoreCase = true) -> "Custom API · 35x quota multiplier"
+                                            customModelId.equals("claude-opus-5.5", ignoreCase = true) -> "Custom API · 4x quota multiplier"
+                                            else -> "Custom API"
+                                        }
+                                        Text(
+                                            text = note,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = AntigravityBlue.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = "API",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AntigravityBlue,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    if (isCustomSelected) {
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if (!modelsErrorMessage.isNullOrBlank()) {
@@ -522,7 +676,7 @@ fun ModelSelectorDialog(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
+                    horizontalArrangement = if (onOpenCustomApiSettings != null) Arrangement.SpaceEvenly else Arrangement.Center,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     TextButton(
@@ -541,6 +695,25 @@ fun ModelSelectorDialog(
                             fontWeight = FontWeight.SemiBold,
                             color = AntigravityBlue
                         )
+                    }
+                    if (onOpenCustomApiSettings != null) {
+                        TextButton(
+                            onClick = onOpenCustomApiSettings
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = null,
+                                tint = AntigravityBlue,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Custom API Settings",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AntigravityBlue
+                            )
+                        }
                     }
                 }
             }

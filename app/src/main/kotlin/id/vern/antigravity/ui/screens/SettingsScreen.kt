@@ -25,6 +25,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -67,6 +69,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
 import id.vern.antigravity.oauth.OAuthManager
 import id.vern.antigravity.service.AgyModelsService
+import id.vern.antigravity.service.CustomApiModelsService
 import id.vern.antigravity.service.RuleItem
 import id.vern.antigravity.service.McpServerItem
 import id.vern.antigravity.ui.components.CustomAgentsDialog
@@ -84,7 +87,11 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import id.vern.antigravity.service.PermissionRule
 import id.vern.antigravity.ui.components.DialogBlurEffect
 import androidx.compose.material3.AlertDialog
@@ -1883,6 +1890,312 @@ fun CircularQuotaRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CustomApiSettingsSection(
+    viewModel: AntigravityViewModel
+) {
+    val context = LocalContext.current
+    val customEnabled by viewModel.customApiEnabled.collectAsStateWithLifecycle()
+    val savedBaseUrl by viewModel.customApiBaseUrl.collectAsStateWithLifecycle()
+    val savedApiKey by viewModel.customApiKey.collectAsStateWithLifecycle()
+    val savedProtocol by viewModel.customApiProtocol.collectAsStateWithLifecycle()
+    val customModels by viewModel.customApiModels.collectAsStateWithLifecycle()
+    val selectedModelCliId by viewModel.selectedModelCliId.collectAsStateWithLifecycle()
+    val isFetchingModels by viewModel.isFetchingCustomApiModels.collectAsStateWithLifecycle()
+    val isCheckingQuota by viewModel.isCheckingCustomApiQuota.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.customApiStatusMessage.collectAsStateWithLifecycle()
+
+    var baseUrlInput by remember(savedBaseUrl) { mutableStateOf(savedBaseUrl) }
+    var apiKeyInput by remember(savedApiKey) { mutableStateOf(savedApiKey) }
+    var protocolInput by remember(savedProtocol) { mutableStateOf(savedProtocol) }
+    var showApiKey by remember { mutableStateOf(false) }
+    var newModelInput by remember { mutableStateOf("") }
+
+    SettingsSectionTitleWithInfo(
+        title = "Custom API (Claude / OpenAI Compatible)",
+        subtitle = "Use third-party gateways (such as api.madeth.dev/v1 for Claude Opus 5.5) alongside built-in Antigravity models."
+    )
+    SettingsCard {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Enable Custom API Models",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Shows Custom API models in the chat Model Selector while keeping current Antigravity models working.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 16.sp
+                    )
+                }
+                Switch(
+                    checked = customEnabled,
+                    onCheckedChange = { viewModel.setCustomApiEnabled(context, it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = AntigravityBlue
+                    )
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = "API Protocol",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(2.dp)
+            ) {
+                listOf(
+                    CustomApiModelsService.PROTOCOL_OPENAI to "OpenAI (/v1)",
+                    CustomApiModelsService.PROTOCOL_ANTHROPIC to "Anthropic (/messages)"
+                ).forEach { (protoKey, protoLabel) ->
+                    val selected = protocolInput.equals(protoKey, ignoreCase = true)
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { protocolInput = protoKey }
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = protoLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedTextField(
+                value = baseUrlInput,
+                onValueChange = { baseUrlInput = it },
+                label = { Text("Base URL") },
+                placeholder = { Text(CustomApiModelsService.DEFAULT_BASE_URL) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = apiKeyInput,
+                onValueChange = { apiKeyInput = it },
+                label = { Text("API Key (sk-...)") },
+                placeholder = { Text("sk-...") },
+                singleLine = true,
+                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showApiKey = !showApiKey }) {
+                        Icon(
+                            imageVector = if (showApiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = null
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        val shouldEnable = customEnabled || apiKeyInput.isNotBlank()
+                        viewModel.saveCustomApiConfig(
+                            context = context,
+                            enabled = shouldEnable,
+                            baseUrl = baseUrlInput,
+                            apiKey = apiKeyInput,
+                            protocol = protocolInput
+                        )
+                        Toast.makeText(context, "Custom API settings saved", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Save", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                }
+                OutlinedButton(
+                    onClick = {
+                        val shouldEnable = customEnabled || apiKeyInput.isNotBlank()
+                        viewModel.saveCustomApiConfig(context, shouldEnable, baseUrlInput, apiKeyInput, protocolInput)
+                        viewModel.fetchCustomApiModels(context, baseUrlInput, apiKeyInput)
+                    },
+                    enabled = !isFetchingModels,
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (isFetchingModels) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("Fetch Models", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val shouldEnable = customEnabled || apiKeyInput.isNotBlank()
+                        viewModel.saveCustomApiConfig(context, shouldEnable, baseUrlInput, apiKeyInput, protocolInput)
+                        viewModel.checkCustomApiQuota(baseUrlInput, apiKeyInput)
+                    },
+                    enabled = !isCheckingQuota && apiKeyInput.isNotBlank(),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (isCheckingQuota) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("Check Key", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            if (!statusMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = statusMessage.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AntigravityBlue
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = "Custom Model IDs (tap a model to activate)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = newModelInput,
+                    onValueChange = { newModelInput = it },
+                    label = { Text("Add Model ID") },
+                    placeholder = { Text("claude-opus-5.5") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        if (newModelInput.isNotBlank()) {
+                            viewModel.addCustomApiModel(context, newModelInput)
+                            newModelInput = ""
+                        }
+                    },
+                    enabled = newModelInput.isNotBlank(),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Add", modifier = Modifier.size(18.dp), tint = Color.White)
+                }
+            }
+
+            if (customModels.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    customModels.forEach { modelId ->
+                        val isActive = selectedModelCliId == CustomApiModelsService.toCustomCliId(modelId)
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isActive) AntigravityBlue.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isActive) AntigravityBlue else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    val shouldEnable = customEnabled || apiKeyInput.isNotBlank()
+                                    if (apiKeyInput.isNotBlank()) {
+                                        viewModel.saveCustomApiConfig(context, shouldEnable, baseUrlInput, apiKeyInput, protocolInput)
+                                    }
+                                    viewModel.selectCustomApiModel(context, modelId)
+                                    Toast.makeText(context, "Selected $modelId", Toast.LENGTH_SHORT).show()
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 5.dp, bottom = 5.dp)
+                            ) {
+                                if (isActive) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = AntigravityBlue,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                }
+                                Text(
+                                    text = modelId,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isActive) AntigravityBlue else MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Remove",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .clickable { viewModel.removeCustomApiModel(context, modelId) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Spacer(modifier = Modifier.height(20.dp))
+}
+
 @Composable
 fun ModelsAndUsageSettingsPage(
     viewModel: AntigravityViewModel,
@@ -1905,35 +2218,55 @@ fun ModelsAndUsageSettingsPage(
         }
     }
 
-    if (userEmail == null) {
+    val userName = remember(userEmail) { id.vern.antigravity.oauth.OAuthManager.getUserName(context) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp, vertical = 6.dp)
+    ) {
+        SubSheetHeader(
+            title = "Models & Usage",
+            subtitle = "Manage built-in Google models, custom API keys, and quota.",
+            onBack = onBack,
+            trailingAction = if (userEmail != null) {
+                {
+                    IconButton(
+                        onClick = {
+                            viewModel.refreshUserQuota(context)
+                            viewModel.refreshCliModels(context)
+                            Toast.makeText(context, "Refreshing live quota...", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = stringResource(R.string.file_manager_refresh),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else null
+        )
+
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 6.dp)
+                .weight(1f)
+                .verticalScroll(scrollState)
         ) {
-            SubSheetHeader(
-                title = "Models & Usage",
-                subtitle = "Manage your model quota and account.",
-                onBack = onBack
-            )
+            CustomApiSettingsSection(viewModel = viewModel)
 
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(scrollState),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
+            if (userEmail == null) {
+                SettingsSectionTitle(title = "Google Cloud Code Account")
                 SettingsCard {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(24.dp),
+                            .padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.surfaceVariant),
                             contentAlignment = Alignment.Center
@@ -1942,24 +2275,24 @@ fun ModelsAndUsageSettingsPage(
                                 imageVector = Icons.Default.AccountCircle,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(30.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "Sign In Required",
-                            style = MaterialTheme.typography.titleMedium,
+                            text = "Google Sign In (Optional for Custom API)",
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Connect your Google account with OAuth 2.0 to access Gemini models, synchronize live usage, and view model quotas.",
+                            text = "Connect your Google account with OAuth 2.0 to access built-in Antigravity models, synchronize live usage, and view model quotas.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
-                        Spacer(modifier = Modifier.height(20.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
                         Button(
                             onClick = { viewModel.startGoogleSignIn(context) },
                             colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
@@ -1970,44 +2303,8 @@ fun ModelsAndUsageSettingsPage(
                         }
                     }
                 }
-            }
-        }
-        return
-    }
-
-    val userName = remember(userEmail) { id.vern.antigravity.oauth.OAuthManager.getUserName(context) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 6.dp)
-    ) {
-        SubSheetHeader(
-            title = "Models & Usage",
-            subtitle = "Manage your model quota and credits.",
-            onBack = onBack,
-            trailingAction = {
-                IconButton(
-                    onClick = {
-                        viewModel.refreshUserQuota(context)
-                        viewModel.refreshCliModels(context)
-                        Toast.makeText(context, "Refreshing live quota...", Toast.LENGTH_SHORT).show()
-                    }
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = stringResource(R.string.file_manager_refresh),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        )
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(scrollState)
-        ) {
+                Spacer(modifier = Modifier.height(30.dp))
+            } else {
 
             if (isQuotaLoading && userQuotaSummary == null && codeAssistTier == null) {
                 Box(
@@ -2322,6 +2619,7 @@ fun ModelsAndUsageSettingsPage(
             }
 
             Spacer(modifier = Modifier.height(30.dp))
+            }
         }
     }
 }

@@ -181,6 +181,11 @@ fun ChatScreen(
     val attachedFiles by viewModel.attachedFiles.collectAsStateWithLifecycle()
     val isExecuting by viewModel.isExecuting.collectAsStateWithLifecycle()
     val selectedModel by viewModel.selectedModel.collectAsStateWithLifecycle()
+    val selectedModelCliId by viewModel.selectedModelCliId.collectAsStateWithLifecycle()
+    val customApiEnabled by viewModel.customApiEnabled.collectAsStateWithLifecycle()
+    val customApiBaseUrl by viewModel.customApiBaseUrl.collectAsStateWithLifecycle()
+    val customApiKey by viewModel.customApiKey.collectAsStateWithLifecycle()
+    val customApiModels by viewModel.customApiModels.collectAsStateWithLifecycle()
     val thinkingBudget by viewModel.thinkingBudget.collectAsStateWithLifecycle()
     val verboseThinking by viewModel.verboseThinking.collectAsStateWithLifecycle()
     val userEmail by viewModel.userEmail.collectAsStateWithLifecycle()
@@ -2013,8 +2018,10 @@ fun ChatScreen(
 
     if (showModelSelector) {
         LaunchedEffect(Unit) {
-            viewModel.refreshUserQuota(context)
-            viewModel.refreshCliModels(context)
+            if (userEmail != null) {
+                viewModel.refreshUserQuota(context)
+                viewModel.refreshCliModels(context)
+            }
         }
         ModelSelectorDialog(
             selectedModel = selectedModel,
@@ -2022,7 +2029,17 @@ fun ChatScreen(
             userQuotaSummary = userQuotaSummary,
             codeAssistTier = codeAssistTier,
             cliModels = cliModels,
-            modelsErrorMessage = quotaErrorMessage,
+            modelsErrorMessage = if (userEmail != null) quotaErrorMessage else null,
+            selectedModelCliId = selectedModelCliId,
+            customApiEnabled = customApiEnabled,
+            customApiConfigured = customApiKey.isNotBlank(),
+            customApiBaseUrl = customApiBaseUrl,
+            customApiModels = customApiModels,
+            onOpenCustomApiSettings = {
+                viewModel.dismissModelSelector()
+                settingsInitialPage = SettingsPage.MODELS_AND_USAGE
+                showSettingsBottomSheet = true
+            },
             onModelSelected = { model, thinking, cliId ->
                 viewModel.setModel(context, model, thinking, cliId)
             },

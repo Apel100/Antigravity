@@ -20,6 +20,7 @@ import id.vern.antigravity.data.ThemePreset
 import id.vern.antigravity.data.UserQuotaSummary
 import id.vern.antigravity.service.AgyModelsService
 import id.vern.antigravity.service.CliModel
+import id.vern.antigravity.service.CustomApiModelsService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -116,6 +117,21 @@ class SettingsPreferencesDelegate {
     private val mutableMcpServers = MutableStateFlow<List<McpServerItem>>(emptyList())
     val mcpServers: StateFlow<List<McpServerItem>> = mutableMcpServers.asStateFlow()
 
+    private val mutableCustomApiEnabled = MutableStateFlow(false)
+    val customApiEnabled: StateFlow<Boolean> = mutableCustomApiEnabled.asStateFlow()
+
+    private val mutableCustomApiBaseUrl = MutableStateFlow(CustomApiModelsService.DEFAULT_BASE_URL)
+    val customApiBaseUrl: StateFlow<String> = mutableCustomApiBaseUrl.asStateFlow()
+
+    private val mutableCustomApiKey = MutableStateFlow("")
+    val customApiKey: StateFlow<String> = mutableCustomApiKey.asStateFlow()
+
+    private val mutableCustomApiProtocol = MutableStateFlow(CustomApiModelsService.DEFAULT_PROTOCOL)
+    val customApiProtocol: StateFlow<String> = mutableCustomApiProtocol.asStateFlow()
+
+    private val mutableCustomApiModels = MutableStateFlow(CustomApiModelsService.DEFAULT_CUSTOM_MODELS)
+    val customApiModels: StateFlow<List<String>> = mutableCustomApiModels.asStateFlow()
+
     fun loadPreferences(
         context: Context,
         onCliModelsDecoded: (List<CliModel>) -> Unit,
@@ -159,7 +175,9 @@ class SettingsPreferencesDelegate {
         mutableSelectedModel.value = savedModel
 
         val savedCliId = prefs.getString(AntigravityViewModel.KEY_SELECTED_MODEL_CLI_ID, null)
-        val cleanSavedCliId = savedCliId?.let { AgyModelsService.cleanModelId(it) }
+        val cleanSavedCliId = savedCliId?.let {
+            if (CustomApiModelsService.isCustomModelId(it)) it else AgyModelsService.cleanModelId(it)
+        }
         mutableSelectedModelCliId.value = cleanSavedCliId
         if (savedCliId != cleanSavedCliId) {
             val prefEditor = prefs.edit()
@@ -170,6 +188,19 @@ class SettingsPreferencesDelegate {
             }
             prefEditor.apply()
         }
+
+        val customApiBase = prefs.getString(AntigravityViewModel.KEY_CUSTOM_API_BASE_URL, CustomApiModelsService.DEFAULT_BASE_URL)
+            ?.takeIf { it.isNotBlank() } ?: CustomApiModelsService.DEFAULT_BASE_URL
+        val customApiKey = prefs.getString(AntigravityViewModel.KEY_CUSTOM_API_KEY, "") ?: ""
+        val customApiProto = prefs.getString(AntigravityViewModel.KEY_CUSTOM_API_PROTOCOL, CustomApiModelsService.DEFAULT_PROTOCOL)
+            ?.takeIf { it.isNotBlank() } ?: CustomApiModelsService.DEFAULT_PROTOCOL
+        val customApiEnabled = prefs.getBoolean(AntigravityViewModel.KEY_CUSTOM_API_ENABLED, customApiKey.isNotBlank())
+        val customApiModelsRaw = prefs.getString(AntigravityViewModel.KEY_CUSTOM_API_MODELS_JSON, null)
+        mutableCustomApiBaseUrl.value = customApiBase
+        mutableCustomApiKey.value = customApiKey
+        mutableCustomApiProtocol.value = customApiProto
+        mutableCustomApiEnabled.value = customApiEnabled
+        mutableCustomApiModels.value = CustomApiModelsService.decodeModels(customApiModelsRaw)
         val cachedCliJson = prefs.getString(AntigravityViewModel.KEY_CLI_MODELS_JSON, null)
         if (!cachedCliJson.isNullOrBlank()) {
             onCliModelsDecoded(AgyModelsService.decodeCliModels(cachedCliJson))
@@ -210,15 +241,20 @@ class SettingsPreferencesDelegate {
         userQuotaSummary: UserQuotaSummary?,
         onLog: (String, String) -> Unit
     ) {
-        val availability = userQuotaSummary?.availableModels?.firstOrNull { it.matches(model) }?.availability ?: ModelAvailability.UNKNOWN
+        val isCustom = CustomApiModelsService.isCustomModelId(cliId)
+        if (!isCustom) {
+            val availability = userQuotaSummary?.availableModels?.firstOrNull { it.matches(model) }?.availability ?: ModelAvailability.UNKNOWN
 
-        if (availability == ModelAvailability.UNAVAILABLE) {
-            val unavailMsg = context.getString(R.string.model_toast_not_available, model)
-            onLog("Model", unavailMsg)
-            Toast.makeText(context, unavailMsg, Toast.LENGTH_SHORT).show()
-            return
+            if (availability == ModelAvailability.UNAVAILABLE) {
+                val unavailMsg = context.getString(R.string.model_toast_not_available, model)
+                onLog("Model", unavailMsg)
+                Toast.makeText(context, unavailMsg, Toast.LENGTH_SHORT).show()
+                return
+            }
         }
-        val cleanCliId = cliId?.let { AgyModelsService.cleanModelId(it) }
+        val cleanCliId = cliId?.let {
+            if (isCustom) it.trim() else AgyModelsService.cleanModelId(it)
+        }
         mutableSelectedModel.value = model
         mutableThinkingBudget.value = budget
         mutableSelectedModelCliId.value = cleanCliId
@@ -226,8 +262,64 @@ class SettingsPreferencesDelegate {
         val editor = prefs.edit().putString(AntigravityViewModel.KEY_SELECTED_MODEL, model).putString(AntigravityViewModel.KEY_THINKING_BUDGET, budget)
         if (cleanCliId != null) editor.putString(AntigravityViewModel.KEY_SELECTED_MODEL_CLI_ID, cleanCliId) else editor.remove(AntigravityViewModel.KEY_SELECTED_MODEL_CLI_ID)
         editor.apply()
-        val thinkingDesc = if (budget.isNotBlank()) "$budget Thinking" else "Default"
+        val thinkingDesc = if (isCustom) "Custom API" else if (budget.isNotBlank()) "$budget Thinking" else "Default"
         onLog("Model", "Selected model: $model ($thinkingDesc)")
+    }
+
+    fun setCustomApiConfig(
+        context: Context,
+        enabled: Boolean,
+        baseUrl: String,
+        apiKey: String,
+        protocol: String,
+        onLog: (String, String) -> Unit
+    ) {
+        val normUrl = CustomApiModelsService.normalizeBaseUrl(baseUrl)
+        val cleanKey = apiKey.trim()
+        val cleanProto = if (protocol.equals(CustomApiModelsService.PROTOCOL_ANTHROPIC, ignoreCase = true)) {
+            CustomApiModelsService.PROTOCOL_ANTHROPIC
+        } else {
+            CustomApiModelsService.PROTOCOL_OPENAI
+        }
+        mutableCustomApiEnabled.value = enabled
+        mutableCustomApiBaseUrl.value = normUrl
+        mutableCustomApiKey.value = cleanKey
+        mutableCustomApiProtocol.value = cleanProto
+
+        val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putBoolean(AntigravityViewModel.KEY_CUSTOM_API_ENABLED, enabled)
+            .putString(AntigravityViewModel.KEY_CUSTOM_API_BASE_URL, normUrl)
+            .putString(AntigravityViewModel.KEY_CUSTOM_API_KEY, cleanKey)
+            .putString(AntigravityViewModel.KEY_CUSTOM_API_PROTOCOL, cleanProto)
+            .apply()
+        onLog("CustomAPI", "Saved config (enabled=$enabled, protocol=$cleanProto, baseUrl=$normUrl)")
+    }
+
+    fun setCustomApiEnabled(context: Context, enabled: Boolean, onLog: (String, String) -> Unit) {
+        mutableCustomApiEnabled.value = enabled
+        val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(AntigravityViewModel.KEY_CUSTOM_API_ENABLED, enabled).apply()
+        onLog("CustomAPI", "Custom API enabled=$enabled")
+    }
+
+    fun setCustomApiModels(context: Context, models: List<String>) {
+        val cleaned = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        mutableCustomApiModels.value = cleaned
+        val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(AntigravityViewModel.KEY_CUSTOM_API_MODELS_JSON, CustomApiModelsService.encodeModels(cleaned)).apply()
+    }
+
+    fun addCustomApiModel(context: Context, modelId: String) {
+        val trimmed = modelId.trim()
+        if (trimmed.isEmpty()) return
+        val updated = (listOf(trimmed) + mutableCustomApiModels.value).distinct()
+        setCustomApiModels(context, updated)
+    }
+
+    fun removeCustomApiModel(context: Context, modelId: String) {
+        val updated = mutableCustomApiModels.value.filterNot { it.equals(modelId.trim(), ignoreCase = true) }
+        setCustomApiModels(context, updated)
     }
 
     fun setThinkingBudget(context: Context, budget: String) {
