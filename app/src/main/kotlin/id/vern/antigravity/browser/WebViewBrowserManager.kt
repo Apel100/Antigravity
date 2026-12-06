@@ -81,6 +81,8 @@ private class BrowserTabRuntime(
     var canGoForward: Boolean = false
     var lastError: String? = null
     var pageLoadLatch: CountDownLatch? = null
+    @Volatile var internetAccessPolicy: String = "Allow"
+    @Volatile var allowlistRaw: String = ""
     val consoleLogs: MutableList<BrowserConsoleEntry> = Collections.synchronizedList(mutableListOf())
     val networkLogs: MutableList<BrowserNetworkEntry> = Collections.synchronizedList(mutableListOf())
 }
@@ -232,7 +234,6 @@ object WebViewBrowserManager {
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                databaseEnabled = true
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 builtInZoomControls = true
@@ -293,6 +294,52 @@ object WebViewBrowserManager {
             }
 
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val targetUrl = request?.url?.toString().orEmpty()
+                    val blockedReason = checkRequestPolicyError(runtime, targetUrl)
+                    if (blockedReason != null) {
+                        runtime.isLoading = false
+                        runtime.lastError = blockedReason
+                        appendNetworkLog(
+                            runtime,
+                            BrowserNetworkEntry(method = request?.method ?: "GET", url = targetUrl, status = 403, error = blockedReason)
+                        )
+                        mainHandler.post { publishSnapshotLocked() }
+                        runtime.pageLoadLatch?.countDown()
+                        return true
+                    }
+                    return false
+                }
+
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    val targetUrl = request?.url?.toString().orEmpty()
+                    if (!targetUrl.startsWith("http://", true) && !targetUrl.startsWith("https://", true)) {
+                        return null
+                    }
+                    val blockedReason = checkRequestPolicyError(runtime, targetUrl)
+                    if (blockedReason != null) {
+                        appendNetworkLog(
+                            runtime,
+                            BrowserNetworkEntry(method = request?.method ?: "GET", url = targetUrl, status = 403, error = blockedReason)
+                        )
+                        return WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            403,
+                            "Forbidden",
+                            emptyMap(),
+                            java.io.ByteArrayInputStream(ByteArray(0))
+                        )
+                    }
+                    return null
+                }
+
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     runtime.url = url ?: runtime.url
                     runtime.isLoading = true
@@ -403,6 +450,9 @@ object WebViewBrowserManager {
     }
 
     private fun evalJsRaw(context: Context, script: String, tabId: String? = null, timeoutMs: Long = 10_000L): String {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            throw IllegalStateException("evalJsRaw cannot block synchronously on the main thread")
+        }
         val resultRef = AtomicReference<String>("null")
         val latch = CountDownLatch(1)
         mainHandler.post {
@@ -444,11 +494,19 @@ object WebViewBrowserManager {
         }
     }
 
-    fun createTab(context: Context, url: String? = null, makeActive: Boolean = true): JSONObject {
+    fun createTab(
+        context: Context,
+        url: String? = null,
+        makeActive: Boolean = true,
+        allowlistRaw: String = "",
+        internetAccessPolicy: String = "Allow"
+    ): JSONObject {
         val createdId = runOnMainSync {
             ensureTab(context)
             val newId = "tab-${tabCounter.incrementAndGet()}"
             val rt = createTabRuntime(context, newId)
+            rt.internetAccessPolicy = internetAccessPolicy
+            rt.allowlistRaw = allowlistRaw
             tabs[newId] = rt
             tabOrder.add(newId)
             if (makeActive) {
@@ -459,7 +517,13 @@ object WebViewBrowserManager {
             newId
         }
         return if (!url.isNullOrBlank()) {
-            navigate(context, url, tabId = createdId)
+            navigate(
+                context = context,
+                rawUrl = url,
+                allowlistRaw = allowlistRaw,
+                internetAccessPolicy = internetAccessPolicy,
+                tabId = createdId
+            )
         } else {
             status(context, tabId = createdId).put("tabId", createdId)
         }
@@ -592,6 +656,31 @@ object WebViewBrowserManager {
         }
     }
 
+    private fun checkRequestPolicyError(runtime: BrowserTabRuntime, urlStr: String): String? {
+        val trimmed = urlStr.trim()
+        if (trimmed.isEmpty()) return null
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("about:") || lower.startsWith("data:") || lower.startsWith("blob:") || lower.startsWith("javascript:")) {
+            return null
+        }
+        val host = try {
+            val javaHost = java.net.URI(trimmed).host?.lowercase().orEmpty()
+            javaHost.ifBlank { android.net.Uri.parse(trimmed)?.host?.lowercase().orEmpty() }
+        } catch (_: Exception) {
+            ""
+        }
+        val isLocal = host == "127.0.0.1" || host == "localhost" || lower.startsWith("file://")
+        if (!isLocal && runtime.internetAccessPolicy.equals("Deny", ignoreCase = true)) {
+            return "External internet access is disabled by Project Overrides: $trimmed"
+        }
+        if ((lower.startsWith("http://") || lower.startsWith("https://")) &&
+            !isUrlAllowedByAllowlist(trimmed, runtime.allowlistRaw)
+        ) {
+            return "Blocked by Browser Domain Allowlist: $trimmed"
+        }
+        return null
+    }
+
     fun navigate(
         context: Context,
         rawUrl: String,
@@ -625,6 +714,8 @@ object WebViewBrowserManager {
         val latch = CountDownLatch(1)
         val resolvedId = runOnMainSync {
             val rt = ensureTab(context, tabId)
+            rt.internetAccessPolicy = internetAccessPolicy
+            rt.allowlistRaw = allowlistRaw
             val wv = rt.webView
             if (wv.width == 0 || wv.height == 0) {
                 wv.measure(

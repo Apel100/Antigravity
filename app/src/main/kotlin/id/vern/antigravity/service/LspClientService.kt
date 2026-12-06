@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -168,6 +169,17 @@ object LspClientService {
         return null
     }
 
+    fun normalizeFileUri(uri: String): String {
+        val trimmed = uri.trim()
+        return if (trimmed.startsWith("file:/") && !trimmed.startsWith("file:///")) {
+            "file:///" + trimmed.removePrefix("file:/").trimStart('/')
+        } else {
+            trimmed
+        }
+    }
+
+    fun toLspFileUri(file: File): String = normalizeFileUri(file.toURI().toString())
+
     private fun getOrStartServer(context: Context, languageId: String, workspaceRoot: File?): ManagedLspServer? {
         val existing = servers[languageId]
         if (existing != null && runCatching { existing.process.isAlive }.getOrDefault(false)) {
@@ -188,7 +200,7 @@ object LspClientService {
             )
             startReaderThread(managed)
             val initId = nextId.getAndIncrement()
-            val rootUri = (workspaceRoot ?: File(context.filesDir, "home")).toURI().toString()
+            val rootUri = toLspFileUri(workspaceRoot ?: File(context.filesDir, "home"))
             sendMessage(
                 managed,
                 JSONObject().apply {
@@ -207,7 +219,11 @@ object LspClientService {
                     })
                 }
             )
-            awaitResponse(managed, initId, timeoutMs = 4000L)
+            val initResp = awaitResponse(managed, initId, timeoutMs = 4000L)
+            if (initResp == null || initResp.has("error") || !proc.isAlive) {
+                runCatching { proc.destroyForcibly() }
+                return null
+            }
             sendMessage(
                 managed,
                 JSONObject().apply {
@@ -226,22 +242,35 @@ object LspClientService {
 
     private fun startReaderThread(server: ManagedLspServer) {
         Thread {
+            runCatching {
+                server.process.errorStream.bufferedReader(Charsets.UTF_8).use { r ->
+                    while (r.readLine() != null) { /* drain stderr to prevent pipe deadlock */ }
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        Thread {
             val stream: InputStream = server.process.inputStream
             val chunk = ByteArray(8192)
-            var accum = ByteArray(0)
+            val accum = ByteArrayOutputStream()
             runCatching {
                 while (true) {
                     val read = stream.read(chunk)
                     if (read <= 0) break
-                    accum += chunk.copyOfRange(0, read)
-                    val (decoded, rest) = LspMessageFramer.decodeAll(accum)
-                    accum = rest
+                    accum.write(chunk, 0, read)
+                    val (decoded, rest) = LspMessageFramer.decodeAll(accum.toByteArray())
+                    accum.reset()
+                    if (rest.isNotEmpty()) {
+                        accum.write(rest)
+                    }
                     decoded.forEach { msg ->
                         if (msg.has("id") && !msg.has("method")) {
                             server.pendingResponses[msg.optInt("id")] = msg
                         } else if (msg.optString("method") == "textDocument/publishDiagnostics") {
                             val params = msg.optJSONObject("params") ?: return@forEach
-                            val uri = params.optString("uri", "")
+                            val uri = normalizeFileUri(params.optString("uri", ""))
                             val arr = params.optJSONArray("diagnostics") ?: JSONArray()
                             val diags = mutableListOf<LspDiagnostic>()
                             for (i in 0 until arr.length()) {
@@ -296,7 +325,7 @@ object LspClientService {
     ) = withContext(Dispatchers.IO) {
         val lang = LspMessageFramer.languageIdForExtension(file.extension) ?: return@withContext
         val server = getOrStartServer(context, lang, workspaceRoot) ?: return@withContext
-        val uri = file.toURI().toString()
+        val uri = toLspFileUri(file)
         runCatching {
             if (!server.openedUris.contains(uri)) {
                 server.openedUris.add(uri)
@@ -348,7 +377,7 @@ object LspClientService {
         val server = getOrStartServer(context, lang, workspaceRoot) ?: return@withContext emptyList()
         syncDocument(context, file, text, workspaceRoot)
 
-        val uri = file.toURI().toString()
+        val uri = toLspFileUri(file)
         val (line, charIdx) = LspMessageFramer.offsetToLineChar(text, cursorOffset)
         val reqId = nextId.getAndIncrement()
         runCatching {

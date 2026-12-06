@@ -15,7 +15,8 @@ data class StoredAccount(
     val picture: String? = null,
     val tokenJson: String,
     val tier: String = "FREE",
-    val lastUsedAt: Long = System.currentTimeMillis()
+    val lastUsedAt: Long = System.currentTimeMillis(),
+    val preservedEncryptedToken: String? = null
 ) {
     val tierType: SubscriptionTierType get() = when (tier.uppercase()) {
         "ULTRA" -> SubscriptionTierType.ULTRA
@@ -54,10 +55,19 @@ object AccountManager {
                 val email = obj.optString("email")
                 var name = obj.optString("name")
                 var picture = obj.optString("picture").takeIf { it.isNotBlank() }
-                var tokenJson = obj.optString("tokenJson")
-                val wasPlaintextToken = tokenJson.isNotBlank() && !SecurePrefsHelper.isEncrypted(tokenJson)
-                if (SecurePrefsHelper.isEncrypted(tokenJson)) {
-                    tokenJson = SecurePrefsHelper.decrypt(tokenJson)
+                val rawTokenJson = obj.optString("tokenJson")
+                var tokenJson = rawTokenJson
+                var preservedEncryptedToken: String? = null
+                val wasPlaintextToken = rawTokenJson.isNotBlank() && !SecurePrefsHelper.isEncrypted(rawTokenJson)
+                if (SecurePrefsHelper.isEncrypted(rawTokenJson)) {
+                    val decrypted = SecurePrefsHelper.decryptOrNull(rawTokenJson)
+                    if (decrypted != null) {
+                        tokenJson = decrypted
+                    } else {
+                        tokenJson = ""
+                        preservedEncryptedToken = rawTokenJson
+                        AppLogger.e("AccountManager", "Keystore unavailable while decrypting account $email; preserving encrypted token")
+                    }
                 } else if (wasPlaintextToken) {
                     needsPersist = true
                 }
@@ -87,7 +97,8 @@ object AccountManager {
                             picture = picture,
                             tokenJson = tokenJson,
                             tier = tier,
-                            lastUsedAt = lastUsedAt
+                            lastUsedAt = lastUsedAt,
+                            preservedEncryptedToken = preservedEncryptedToken
                         )
                     )
                 }
@@ -136,7 +147,12 @@ object AccountManager {
                 obj.put("email", acc.email)
                 obj.put("name", acc.name)
                 obj.put("picture", acc.picture ?: "")
-                obj.put("tokenJson", if (acc.tokenJson.isNotBlank()) SecurePrefsHelper.encrypt(acc.tokenJson) else "")
+                val encodedToken = when {
+                    acc.tokenJson.isNotBlank() -> SecurePrefsHelper.encrypt(acc.tokenJson)
+                    !acc.preservedEncryptedToken.isNullOrBlank() -> acc.preservedEncryptedToken
+                    else -> ""
+                }
+                obj.put("tokenJson", encodedToken)
                 obj.put("tier", acc.tier)
                 obj.put("lastUsedAt", acc.lastUsedAt)
                 arr.put(obj)

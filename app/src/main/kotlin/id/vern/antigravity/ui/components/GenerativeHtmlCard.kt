@@ -206,6 +206,25 @@ fun GenerativeHtmlCard(
                                         view: WebView?,
                                         request: WebResourceRequest?
                                     ): Boolean = true
+
+                                    override fun shouldInterceptRequest(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): android.webkit.WebResourceResponse? {
+                                        val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                        return if (scheme in setOf("about", "data", "blob")) {
+                                            null
+                                        } else {
+                                            android.webkit.WebResourceResponse(
+                                                "text/plain",
+                                                "utf-8",
+                                                403,
+                                                "Blocked",
+                                                emptyMap(),
+                                                java.io.ByteArrayInputStream(ByteArray(0))
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         },

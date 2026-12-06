@@ -103,15 +103,65 @@ def wake_antigravity_app():
         log(f"Cannot wake app: {e}")
 
 
-def resolve_agy_bin(prefix):
-    candidates = [
-        os.path.join(prefix, "bin", "agy"),
-        os.path.join(os.path.dirname(os.path.normpath(prefix)), "engine", "bin", "agy"),
+def resolve_agy_command(prefix):
+    base_dir = os.path.dirname(os.path.normpath(prefix))
+    agy_candidates = [
+        os.path.join(base_dir, "engine", "bin", "agy"),
+        os.path.join(base_dir, "tmp", "engine", "bin", "agy"),
+        os.path.join(base_dir, "runtime", "bin", "agy"),
     ]
-    for cand in candidates:
-        if os.path.isfile(cand) and os.access(cand, os.X_OK):
-            return cand
-    return None
+    ld_candidates = [
+        os.path.join(base_dir, "engine", "glibc", "lib", "ld-linux-aarch64.so.1"),
+        os.path.join(base_dir, "runtime", "lib", "ld-linux-aarch64.so.1"),
+        os.path.join(base_dir, "tmp", "engine", "glibc", "lib", "ld-linux-aarch64.so.1"),
+    ]
+    agy_bin = next((p for p in agy_candidates if os.path.isfile(p)), None)
+    ld_bin = next((p for p in ld_candidates if os.path.isfile(p)), None)
+    if agy_bin and ld_bin:
+        lib_dirs = [
+            os.path.join(base_dir, "runtime", "lib"),
+            os.path.join(base_dir, "engine", "glibc", "lib"),
+            os.path.join(base_dir, "tmp", "engine", "glibc", "lib"),
+            os.path.join(prefix, "lib"),
+        ]
+        lib_path = ":".join([d for d in lib_dirs if os.path.isdir(d)])
+        return [ld_bin, "--library-path", lib_path, agy_bin], lib_path, True
+
+    usr_agy = os.path.join(prefix, "bin", "agy")
+    if os.path.isfile(usr_agy) and os.access(usr_agy, os.X_OK):
+        return [usr_agy], "", False
+    return None, "", False
+
+
+def _configure_env(env, prefix, home, base_dir, lib_path="", using_glibc_loader=False):
+    if using_glibc_loader:
+        env.pop("LD_PRELOAD", None)
+    elif lib_path:
+        env["LD_LIBRARY_PATH"] = lib_path
+    else:
+        existing_ld = env.get("LD_LIBRARY_PATH", "")
+        prefix_lib = os.path.join(prefix, "lib")
+        env["LD_LIBRARY_PATH"] = f"{prefix_lib}:{existing_ld}" if existing_ld else prefix_lib
+
+    tmp_dir = os.path.join(base_dir, "tmp")
+    os.makedirs(tmp_dir, exist_ok=True)
+    app_data_dir = os.path.join(home, ".gemini", "antigravity-cli")
+    os.makedirs(app_data_dir, exist_ok=True)
+
+    env["TMPDIR"] = tmp_dir
+    env["ANTIGRAVITY_APP_DATA_DIR"] = app_data_dir
+    env["GODEBUG"] = "netdns=cgo"
+
+    cert_file = os.path.join(prefix, "etc", "tls", "cert.pem")
+    if os.path.isfile(cert_file):
+        env["SSL_CERT_FILE"] = cert_file
+        env["CURL_CA_BUNDLE"] = cert_file
+    openssl_conf = os.path.join(prefix, "etc", "tls", "openssl.cnf")
+    if os.path.isfile(openssl_conf):
+        env["OPENSSL_CONF"] = openssl_conf
+    resolv_conf = os.path.join(base_dir, "resolv.conf")
+    if os.path.isfile(resolv_conf):
+        env["RESOLV_CONF"] = resolv_conf
 
 
 def extract_ai_stream_output(raw_stdout):
@@ -166,7 +216,8 @@ def run_task_worker(task):
     env = os.environ.copy()
     prefix = env.get("PREFIX", "/data/user/0/id.vern.antigravity/files/usr")
     home = env.get("HOME", "/data/user/0/id.vern.antigravity/files/home")
-    env["PATH"] = f"{prefix}/bin:{env.get('PATH', '')}"
+    base_dir = os.path.dirname(os.path.normpath(prefix))
+    env["PATH"] = f"{prefix}/bin:{base_dir}/engine/bin:{env.get('PATH', '')}"
     env["HOME"] = home
     if convo_id:
         env["AGY_CONVERSATION_ID"] = convo_id
@@ -177,11 +228,12 @@ def run_task_worker(task):
 
     try:
         if is_ai_prompt:
-            agy_bin = resolve_agy_bin(prefix)
-            if not agy_bin:
-                raise FileNotFoundError(f"Antigravity binary not found under {prefix}/bin/agy")
+            cmd_prefix, lib_path, using_glibc = resolve_agy_command(prefix)
+            if not cmd_prefix:
+                raise FileNotFoundError(f"Antigravity binary not found under {base_dir}/engine/bin/agy or {prefix}/bin/agy")
+            _configure_env(env, prefix, home, base_dir, lib_path=lib_path, using_glibc_loader=using_glibc)
             timeout_sec = int(task.get("timeout_sec", 600))
-            args = [agy_bin, "--print", "--output-format", "stream-json", "--print-timeout", f"{max(30, timeout_sec)}s"]
+            args = list(cmd_prefix) + ["--print", "--output-format", "stream-json", "--print-timeout", f"{max(30, timeout_sec)}s"]
             model = task.get("model")
             if isinstance(model, str) and model.strip():
                 args.extend(["--model", model.strip()])

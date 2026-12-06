@@ -107,12 +107,14 @@ object SecurePrefsHelper {
         return runCatching { encryptWithSecretKey(key, plaintext) }.getOrElse { plaintext }
     }
 
-    fun decrypt(stored: String?): String {
+    fun decryptOrNull(stored: String?): String? {
         if (stored.isNullOrEmpty()) return ""
         if (!isEncrypted(stored)) return stored
-        val key = getOrCreateKeystoreKey() ?: return ""
-        return runCatching { decryptWithSecretKey(key, stored).orEmpty() }.getOrElse { "" }
+        val key = getOrCreateKeystoreKey() ?: return null
+        return runCatching { decryptWithSecretKey(key, stored) }.getOrNull()
     }
+
+    fun decrypt(stored: String?): String = decryptOrNull(stored).orEmpty()
 
     fun getSecretString(prefs: SharedPreferences, key: String, defaultValue: String = ""): String {
         val raw = prefs.getString(key, null) ?: return defaultValue

@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.RemoteInput
+import id.vern.antigravity.executor.CustomApiExecutor
 import id.vern.antigravity.executor.EngineExecutor
 import id.vern.antigravity.ui.MainActivity
 import id.vern.antigravity.viewmodel.AntigravityViewModel
@@ -60,6 +61,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 if (vm != null) {
                     vm.stopAiExecution()
                 } else {
+                    CustomApiExecutor.cancelAllTurns()
                     EngineExecutor.stopUserAgyProcesses()
                 }
             }

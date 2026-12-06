@@ -27,6 +27,10 @@ def main():
     pid, master_fd = pty.fork()
     if pid == 0:
         os.environ.setdefault("TERM", "xterm-256color")
+        os.environ.setdefault(
+            "PROMPT_COMMAND",
+            "printf '__AGY_CWD__:%s\\n__AGY_DONE__:%s\\n' \"$PWD\" \"$?\""
+        )
         os.execv(shell, [shell, "-i"])
         os._exit(127)
 

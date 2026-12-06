@@ -94,18 +94,20 @@ fun PdfViewer(
     var showCommentDialog by remember { mutableStateOf(false) }
 
     val rendererHolder = remember(file.absolutePath) {
+        var pfd: ParcelFileDescriptor? = null
         try {
             if (!file.exists() || !file.canRead()) {
                 renderError = "Cannot read PDF file"
                 null
             } else {
-                val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
                 val renderer = PdfRenderer(pfd)
                 pageCount = renderer.pageCount
                 renderError = null
                 Pair(pfd, renderer)
             }
         } catch (e: Exception) {
+            runCatching { pfd?.close() }
             renderError = e.message ?: "Failed to open PDF"
             null
         }

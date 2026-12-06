@@ -2,7 +2,9 @@ package id.vern.antigravity
 
 import id.vern.antigravity.browser.WebViewBrowserManager
 import id.vern.antigravity.executor.McpClientManager
+import id.vern.antigravity.gateway.SystemGatewayServer
 import id.vern.antigravity.service.AnsiTerminalParser
+import id.vern.antigravity.service.LspClientService
 import id.vern.antigravity.service.LspMessageFramer
 import id.vern.antigravity.service.SshServerProfile
 import id.vern.antigravity.service.SshWorkspaceService
@@ -134,5 +136,32 @@ class TerminalAndProtocolTest {
         assertTrue(cmd.contains("-p 2222"))
         assertTrue(cmd.contains("-i '/data/user/0/id.vern.antigravity/files/home/.ssh/id_ed25519'"))
         assertTrue(cmd.contains("'deploy'@'10.0.0.5'"))
+    }
+
+    @Test
+    fun lspClientService_normalizesSingleSlashUriToCanonicalFileUri() {
+        assertEquals("file:///data/user/0/app/main.py", LspClientService.normalizeFileUri("file:/data/user/0/app/main.py"))
+        assertEquals("file:///data/user/0/app/main.py", LspClientService.normalizeFileUri("file:///data/user/0/app/main.py"))
+        val sampleFile = java.io.File("/tmp/sample.py")
+        assertTrue(LspClientService.toLspFileUri(sampleFile).startsWith("file:///"))
+    }
+
+    @Test
+    fun systemGatewayServer_parsesMultibyteUtf8BodyByByteLengthAndExtractsToken() {
+        val jsonBody = """{"message":"বাংলা টেস্ট 🚀"}"""
+        val bodyBytes = jsonBody.toByteArray(Charsets.UTF_8)
+        val rawHttp = (
+            "POST /toast HTTP/1.1\r\n" +
+                "Host: 127.0.0.1:45161\r\n" +
+                "X-Agy-Token: secret-token-123\r\n" +
+                "Content-Length: ${bodyBytes.size}\r\n" +
+                "\r\n"
+            ).toByteArray(Charsets.UTF_8) + bodyBytes
+
+        val parsed = SystemGatewayServer.parseHttpRequest(java.io.ByteArrayInputStream(rawHttp))
+        assertNotNull(parsed)
+        assertEquals("/toast", parsed!!.rawPath)
+        assertEquals("secret-token-123", parsed.providedToken)
+        assertEquals(jsonBody, parsed.body)
     }
 }

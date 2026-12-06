@@ -11,6 +11,7 @@ object AndroidBridgeInstaller {
         val pythonPath = File(binDir, "python3").absolutePath
         val shebang = "#!$pythonPath"
 
+        id.vern.antigravity.gateway.SystemGatewayServer.ensureGatewayToken(context)
         writeExecutable(File(binDir, "agy-browser"), buildBrowserCliScript(shebang))
         writeExecutable(File(binDir, "agy-device"), buildDeviceCliScript(shebang))
         writeExecutable(File(binDir, "agy-browser-mcp"), buildBrowserMcpScript(shebang))
@@ -76,18 +77,40 @@ object AndroidBridgeInstaller {
 
     private fun buildBrowserCliScript(shebang: String): String = """$shebang
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 
 BASE = "http://127.0.0.1:45161"
 
+def _load_token():
+    tok = os.environ.get("AGY_GATEWAY_TOKEN", "").strip()
+    if tok:
+        return tok
+    for candidate in (
+        os.path.expanduser("~/.gemini/gateway_token"),
+        os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".gemini", "gateway_token")),
+    ):
+        try:
+            with open(candidate, "r", encoding="utf-8") as f:
+                val = f.read().strip()
+                if val:
+                    return val
+        except OSError:
+            pass
+    return ""
+
 def call(endpoint, payload=None):
     data = json.dumps(payload or {}).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    token = _load_token()
+    if token:
+        headers["X-Agy-Token"] = token
     req = urllib.request.Request(
         f"{BASE}/{endpoint}",
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:
@@ -186,18 +209,40 @@ if __name__ == "__main__":
 
     private fun buildDeviceCliScript(shebang: String): String = """$shebang
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 
 BASE = "http://127.0.0.1:45161"
 
+def _load_token():
+    tok = os.environ.get("AGY_GATEWAY_TOKEN", "").strip()
+    if tok:
+        return tok
+    for candidate in (
+        os.path.expanduser("~/.gemini/gateway_token"),
+        os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".gemini", "gateway_token")),
+    ):
+        try:
+            with open(candidate, "r", encoding="utf-8") as f:
+                val = f.read().strip()
+                if val:
+                    return val
+        except OSError:
+            pass
+    return ""
+
 def call(endpoint, payload=None):
     data = json.dumps(payload or {}).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    token = _load_token()
+    if token:
+        headers["X-Agy-Token"] = token
     req = urllib.request.Request(
         f"{BASE}/{endpoint}",
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:
@@ -235,18 +280,40 @@ if __name__ == "__main__":
 
     private fun buildBrowserMcpScript(shebang: String): String = """$shebang
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 
 BASE = "http://127.0.0.1:45161"
 
+def _load_token():
+    tok = os.environ.get("AGY_GATEWAY_TOKEN", "").strip()
+    if tok:
+        return tok
+    for candidate in (
+        os.path.expanduser("~/.gemini/gateway_token"),
+        os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".gemini", "gateway_token")),
+    ):
+        try:
+            with open(candidate, "r", encoding="utf-8") as f:
+                val = f.read().strip()
+                if val:
+                    return val
+        except OSError:
+            pass
+    return ""
+
 def call_gateway(endpoint, payload=None):
     data = json.dumps(payload or {}).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    token = _load_token()
+    if token:
+        headers["X-Agy-Token"] = token
     req = urllib.request.Request(
         f"{BASE}/{endpoint}",
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:

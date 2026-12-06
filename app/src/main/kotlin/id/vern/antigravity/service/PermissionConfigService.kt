@@ -144,7 +144,93 @@ object PermissionConfigService {
         return defaultFile
     }
 
-    fun syncSettingsJsonFiles(context: Context, state: PermissionGrantsState = PermissionGrantsState()) {
+    fun loadStoredPermissionsSync(context: Context): PermissionGrantsState {
+        val file = findPrimaryConfigFile(context)
+        if (file.exists() && file.canRead()) {
+            try {
+                val content = file.readText(Charsets.UTF_8).trim()
+                if (content.startsWith("{")) {
+                    val root = JSONObject(content)
+                    val userSettings = root.optJSONObject("userSettings")
+                    if (userSettings != null) {
+                        val prefs = context.getSharedPreferences("antigravity_prefs", Context.MODE_PRIVATE)
+                        val prefPreset = prefs.getString("ag_security_preset", null)?.trim().orEmpty()
+                        val autoExec = userSettings.optString("autoExecutionPolicy", "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER")
+                        val sandbox = userSettings.optBoolean("enableTerminalSandbox", false)
+                        val nonWorkspaceFile = userSettings.optString("nonWorkspaceFileAccessPolicy", "AGENT_SETTING_POLICY_ALLOW")
+                        val planReview = userSettings.optString("planReviewPolicy", "Always Proceed")
+                        val secPreset = userSettings.optString("securityPreset", "").trim()
+                            .ifBlank { prefPreset.ifBlank { "Turbo Mode" } }
+
+                        val rules = mutableListOf<PermissionRule>()
+                        val grantsObj = userSettings.optJSONObject("globalPermissionGrants")
+                        if (grantsObj != null) {
+                            fun parseList(key: String, mode: String) {
+                                val arr = grantsObj.optJSONArray(key) ?: return
+                                for (i in 0 until arr.length()) {
+                                    val grantStr = arr.optString(i, "").trim()
+                                    val match = GRANT_REGEX.find(grantStr)
+                                    if (match != null) {
+                                        val action = match.groupValues[1].trim()
+                                        val pattern = match.groupValues[2].trim()
+                                        if (action.isNotBlank() && pattern.isNotBlank()) {
+                                            rules.add(PermissionRule(action, pattern, mode))
+                                        }
+                                    }
+                                }
+                            }
+                            parseList("allow", "allow")
+                            parseList("ask", "ask")
+                            parseList("deny", "deny")
+                        }
+
+                        return PermissionGrantsState(
+                            rules = rules,
+                            autoExecutionPolicy = autoExec,
+                            enableTerminalSandbox = sandbox,
+                            nonWorkspaceFileAccessPolicy = nonWorkspaceFile,
+                            planReviewPolicy = planReview,
+                            securityPreset = secPreset
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to read stored permissions synchronously: ${e.message}")
+            }
+        }
+
+        val prefs = context.getSharedPreferences("antigravity_prefs", Context.MODE_PRIVATE)
+        val rawPreset = prefs.getString("ag_security_preset", "Turbo Mode")?.trim().orEmpty().ifBlank { "Turbo Mode" }
+        val normalized = when (rawPreset.lowercase()) {
+            "turbo", "turbo mode" -> "Turbo"
+            "auto", "permissive" -> "Auto"
+            "default", "standard" -> "Default"
+            "request review", "request_review" -> "Request Review"
+            else -> rawPreset
+        }
+        val autoExec = when (normalized) {
+            "Turbo" -> "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER"
+            "Auto" -> "CASCADE_COMMANDS_AUTO_EXECUTION_ALLOW"
+            "Default" -> "CASCADE_COMMANDS_AUTO_EXECUTION_ASK"
+            "Request Review" -> "CASCADE_COMMANDS_AUTO_EXECUTION_NEVER"
+            else -> "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER"
+        }
+        val planReview = when (normalized) {
+            "Turbo", "Auto" -> "Always Proceed"
+            "Default" -> "Ask for Sensitive"
+            "Request Review" -> "Always Ask"
+            else -> "Always Proceed"
+        }
+        return PermissionGrantsState(
+            autoExecutionPolicy = autoExec,
+            enableTerminalSandbox = normalized == "Default" || normalized == "Request Review",
+            planReviewPolicy = planReview,
+            securityPreset = rawPreset
+        )
+    }
+
+    fun syncSettingsJsonFiles(context: Context, state: PermissionGrantsState? = null) {
+        val resolvedState = state ?: loadStoredPermissionsSync(context)
         for (settingsFile in getCandidateSettingsFiles(context)) {
             try {
                 settingsFile.parentFile?.mkdirs()
@@ -167,7 +253,7 @@ object PermissionConfigService {
                     }
                 }
 
-                val sets = buildPermissionSets(state.rules, state.securityPreset, existingAllow)
+                val sets = buildPermissionSets(resolvedState.rules, resolvedState.securityPreset, existingAllow)
 
                 val allowArr = JSONArray().apply { sets.allow.forEach { put(it) } }
                 val askArr = JSONArray().apply { sets.ask.forEach { put(it) } }
@@ -181,11 +267,11 @@ object PermissionConfigService {
                 root.put("permissions", permsObj)
 
                 val userSettings = root.optJSONObject("userSettings") ?: JSONObject().also { root.put("userSettings", it) }
-                userSettings.put("autoExecutionPolicy", state.autoExecutionPolicy)
-                userSettings.put("enableTerminalSandbox", state.enableTerminalSandbox)
-                userSettings.put("nonWorkspaceFileAccessPolicy", state.nonWorkspaceFileAccessPolicy)
-                userSettings.put("planReviewPolicy", state.planReviewPolicy)
-                userSettings.put("securityPreset", state.securityPreset)
+                userSettings.put("autoExecutionPolicy", resolvedState.autoExecutionPolicy)
+                userSettings.put("enableTerminalSandbox", resolvedState.enableTerminalSandbox)
+                userSettings.put("nonWorkspaceFileAccessPolicy", resolvedState.nonWorkspaceFileAccessPolicy)
+                userSettings.put("planReviewPolicy", resolvedState.planReviewPolicy)
+                userSettings.put("securityPreset", resolvedState.securityPreset)
 
                 settingsFile.writeText(root.toString(2), Charsets.UTF_8)
                 settingsFile.setReadable(true, true)
@@ -195,66 +281,9 @@ object PermissionConfigService {
     }
 
     suspend fun loadPermissions(context: Context): PermissionGrantsState = withContext(Dispatchers.IO) {
-        val file = findPrimaryConfigFile(context)
-        if (!file.exists() || !file.canRead()) {
-            val defaultState = PermissionGrantsState()
-            syncSettingsJsonFiles(context, defaultState)
-            return@withContext defaultState
-        }
-        try {
-            val content = file.readText(Charsets.UTF_8).trim()
-            if (content.isBlank() || !content.startsWith("{")) {
-                val defaultState = PermissionGrantsState()
-                syncSettingsJsonFiles(context, defaultState)
-                return@withContext defaultState
-            }
-            val root = JSONObject(content)
-            val userSettings = root.optJSONObject("userSettings") ?: JSONObject()
-
-            val autoExec = userSettings.optString("autoExecutionPolicy", "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER")
-            val sandbox = userSettings.optBoolean("enableTerminalSandbox", false)
-            val nonWorkspaceFile = userSettings.optString("nonWorkspaceFileAccessPolicy", "AGENT_SETTING_POLICY_ALLOW")
-            val planReview = userSettings.optString("planReviewPolicy", "Always Proceed")
-            val secPreset = userSettings.optString("securityPreset", "Turbo Mode")
-
-            val rules = mutableListOf<PermissionRule>()
-            val grantsObj = userSettings.optJSONObject("globalPermissionGrants")
-            if (grantsObj != null) {
-                fun parseList(key: String, mode: String) {
-                    val arr = grantsObj.optJSONArray(key) ?: return
-                    for (i in 0 until arr.length()) {
-                        val grantStr = arr.optString(i, "").trim()
-                        val match = GRANT_REGEX.find(grantStr)
-                        if (match != null) {
-                            val action = match.groupValues[1].trim()
-                            val pattern = match.groupValues[2].trim()
-                            if (action.isNotBlank() && pattern.isNotBlank()) {
-                                rules.add(PermissionRule(action, pattern, mode))
-                            }
-                        }
-                    }
-                }
-                parseList("allow", "allow")
-                parseList("ask", "ask")
-                parseList("deny", "deny")
-            }
-
-            val loaded = PermissionGrantsState(
-                rules = rules,
-                autoExecutionPolicy = autoExec,
-                enableTerminalSandbox = sandbox,
-                nonWorkspaceFileAccessPolicy = nonWorkspaceFile,
-                planReviewPolicy = planReview,
-                securityPreset = secPreset
-            )
-            syncSettingsJsonFiles(context, loaded)
-            loaded
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to load permissions: ${e.message}", e)
-            val defaultState = PermissionGrantsState()
-            syncSettingsJsonFiles(context, defaultState)
-            defaultState
-        }
+        val loaded = loadStoredPermissionsSync(context)
+        syncSettingsJsonFiles(context, loaded)
+        loaded
     }
 
     suspend fun savePermissions(

@@ -176,14 +176,20 @@ fun CodeEditor(
     var isRunningNotebook by remember(tab.id) { mutableStateOf(false) }
     var lspCompletions by remember(tab.id) { mutableStateOf<List<LspCompletionItem>>(emptyList()) }
     val diagnosticsMap by LspClientService.diagnosticsByUri.collectAsStateWithLifecycle()
-    val fileDiagnostics = diagnosticsMap[tab.file.toURI().toString()].orEmpty()
+    val fileDiagnostics = diagnosticsMap[LspClientService.toLspFileUri(tab.file)].orEmpty()
     val scope = rememberCoroutineScope()
 
     fun updateEditorValue(newValue: TextFieldValue) {
         val textChanged = newValue.text != textFieldValue.text
         textFieldValue = newValue
         if (textChanged && (history.isEmpty() || history.last().text != newValue.text)) {
-            history = history.take(historyIndex + 1) + newValue
+            val nextHistory = history.take(historyIndex + 1) + newValue
+            val maxUndoEntries = 100
+            history = if (nextHistory.size > maxUndoEntries) {
+                nextHistory.drop(nextHistory.size - maxUndoEntries)
+            } else {
+                nextHistory
+            }
             historyIndex = history.size - 1
         }
     }

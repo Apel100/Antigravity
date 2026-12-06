@@ -71,8 +71,14 @@ class CoreServerService : Service() {
         }
         observeExecutionWakeLock()
         wakeLockHolder.acquire(this, STARTUP_WAKELOCK_MS)
+        serviceScope.launch {
+            delay(STARTUP_WAKELOCK_MS)
+            wakeLockHolder.release()
+        }
 
-        gatewayServer = SystemGatewayServer(this, 45161, wakeLockHolder)
+        gatewayServer = SystemGatewayServer(this, 45161, wakeLockHolder).also {
+            SystemGatewayServer.ensureGatewayToken(this)
+        }
         gatewayServer?.start()
 
         startBackgroundDaemon()
@@ -168,6 +174,7 @@ class CoreServerService : Service() {
         val tmpDir = File(filesDir, "tmp").apply { mkdirs() }
         val appDataDir = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }
         val certFile = File(prefixDir, "etc/tls/cert.pem")
+        val opensslConf = File(prefixDir, "etc/tls/openssl.cnf")
         val devNull = File("/dev/null")
 
         return ProcessBuilder(daemonBin.absolutePath, command).apply {
@@ -184,12 +191,16 @@ class CoreServerService : Service() {
                 put("PREFIX", prefixDir.absolutePath)
                 put("TMPDIR", tmpDir.absolutePath)
                 put("TERM", "xterm-256color")
+                put("GODEBUG", "netdns=cgo")
                 put("AGY_APPLICATION_ID", packageName)
                 put("APPLICATION_ID", packageName)
                 put("ANTIGRAVITY_APP_DATA_DIR", appDataDir.absolutePath)
                 if (certFile.exists()) {
                     put("SSL_CERT_FILE", certFile.absolutePath)
                     put("CURL_CA_BUNDLE", certFile.absolutePath)
+                }
+                if (opensslConf.exists()) {
+                    put("OPENSSL_CONF", opensslConf.absolutePath)
                 }
             }
         }

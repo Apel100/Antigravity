@@ -335,35 +335,50 @@ object McpClientManager {
         configureUserspaceProcessBuilder(context, pb, workingDir, server.env)
 
         val process = pb.start()
+        var stdinWriter: OutputStreamWriter? = null
         try {
             val initId = nextRpcId.getAndIncrement()
             val reqId = nextRpcId.getAndIncrement()
-            OutputStreamWriter(process.outputStream, Charsets.UTF_8).use { writer ->
-                writer.write(
-                    buildRpcEnvelope(
-                        id = initId,
-                        method = "initialize",
-                        params = JSONObject().apply {
-                            put("protocolVersion", "2024-11-05")
-                            put("capabilities", JSONObject())
-                            put("clientInfo", JSONObject().apply {
-                                put("name", "Antigravity-Android")
-                                put("version", "1.0")
-                            })
-                        }
-                    )
+            // Keep stdin open until the server replies; closing stdin early triggers EOF
+            // shutdown in many stdio MCP servers before they finish processing tools/call.
+            val writer = OutputStreamWriter(process.outputStream, Charsets.UTF_8)
+            stdinWriter = writer
+            writer.write(
+                buildRpcEnvelope(
+                    id = initId,
+                    method = "initialize",
+                    params = JSONObject().apply {
+                        put("protocolVersion", "2024-11-05")
+                        put("capabilities", JSONObject())
+                        put("clientInfo", JSONObject().apply {
+                            put("name", "Antigravity-Android")
+                            put("version", "1.0")
+                        })
+                    }
                 )
-                writer.write("\n")
-                writer.write(
-                    JSONObject().apply {
-                        put("jsonrpc", "2.0")
-                        put("method", "notifications/initialized")
-                    }.toString()
-                )
-                writer.write("\n")
-                writer.write(buildRpcEnvelope(reqId, method, params))
-                writer.write("\n")
-                writer.flush()
+            )
+            writer.write("\n")
+            writer.write(
+                JSONObject().apply {
+                    put("jsonrpc", "2.0")
+                    put("method", "notifications/initialized")
+                }.toString()
+            )
+            writer.write("\n")
+            writer.write(buildRpcEnvelope(reqId, method, params))
+            writer.write("\n")
+            writer.flush()
+
+            // Drain stderr asynchronously so verbose server logging cannot fill the pipe buffer and deadlock.
+            val stderrDrainThread = Thread {
+                runCatching {
+                    process.errorStream.bufferedReader(Charsets.UTF_8).use { r ->
+                        while (r.readLine() != null) { /* discard */ }
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
             }
 
             var matched: JSONObject? = null
@@ -385,9 +400,13 @@ object McpClientManager {
             }
             readerThread.start()
             readerThread.join(timeoutMs)
+            runCatching { writer.close() }
+            stdinWriter = null
+            stderrDrainThread.join(150)
             process.waitFor(200, TimeUnit.MILLISECONDS)
             return matched
         } finally {
+            runCatching { stdinWriter?.close() }
             runCatching { process.destroyForcibly() }
         }
     }

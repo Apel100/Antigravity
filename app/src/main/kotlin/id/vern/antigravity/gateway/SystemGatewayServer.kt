@@ -10,16 +10,21 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.system.Os
 import android.widget.Toast
 import id.vern.antigravity.browser.WebViewBrowserManager
 import id.vern.antigravity.service.WakeLockHolder
 import id.vern.antigravity.viewmodel.AntigravityViewModel
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.Executors
 
 class SystemGatewayServer(
@@ -29,7 +34,95 @@ class SystemGatewayServer(
 ) {
     companion object {
         private const val TAG = "SystemGateway"
+        private const val MAX_BODY_BYTES = 4 * 1024 * 1024
+        private val tokenLock = Any()
+
+        internal data class ParsedHttpRequest(
+            val rawPath: String,
+            val providedToken: String,
+            val body: String
+        )
+
+        internal fun readHeaderLine(input: InputStream, maxLen: Int = 8192): String? {
+            val out = ByteArrayOutputStream(128)
+            var first = true
+            while (out.size() < maxLen) {
+                val b = input.read()
+                if (b == -1) {
+                    return if (first) null else String(out.toByteArray(), Charsets.UTF_8)
+                }
+                first = false
+                if (b == '\n'.code) break
+                if (b != '\r'.code) out.write(b)
+            }
+            return String(out.toByteArray(), Charsets.UTF_8)
+        }
+
+        internal fun parseHttpRequest(input: InputStream): ParsedHttpRequest? {
+            val firstLine = readHeaderLine(input) ?: return null
+            val parts = firstLine.split(" ")
+            val rawPath = parts.getOrNull(1) ?: "/"
+
+            var contentLength = 0
+            var providedToken = ""
+            var headerLine = readHeaderLine(input)
+            while (!headerLine.isNullOrEmpty()) {
+                if (headerLine.startsWith("Content-Length:", ignoreCase = true)) {
+                    contentLength = headerLine.substringAfter(":").trim().toIntOrNull() ?: 0
+                } else if (headerLine.startsWith("X-Agy-Token:", ignoreCase = true)) {
+                    providedToken = headerLine.substringAfter(":").trim()
+                }
+                headerLine = readHeaderLine(input)
+            }
+
+            val safeLength = contentLength.coerceIn(0, MAX_BODY_BYTES)
+            val body = if (safeLength > 0) {
+                val buffer = ByteArray(safeLength)
+                var totalRead = 0
+                while (totalRead < safeLength) {
+                    val n = input.read(buffer, totalRead, safeLength - totalRead)
+                    if (n == -1) break
+                    totalRead += n
+                }
+                String(buffer, 0, totalRead, Charsets.UTF_8)
+            } else ""
+
+            return ParsedHttpRequest(rawPath = rawPath, providedToken = providedToken, body = body)
+        }
+
+        fun ensureGatewayToken(context: Context): String = synchronized(tokenLock) {
+            val filesDir = context.filesDir
+            val primary = File(filesDir, ".gemini/gateway_token")
+            val homeToken = File(filesDir, "home/.gemini/gateway_token")
+
+            val existing = listOf(primary, homeToken)
+                .firstOrNull { it.isFile && it.length() >= 32L }
+                ?.let { runCatching { it.readText(Charsets.UTF_8).trim() }.getOrNull() }
+                ?.takeIf { it.length >= 32 }
+
+            val token = existing ?: ByteArray(32).let { bytes ->
+                SecureRandom().nextBytes(bytes)
+                bytes.joinToString("") { "%02x".format(it) }
+            }
+
+            listOf(primary, homeToken).forEach { target ->
+                runCatching {
+                    target.parentFile?.mkdirs()
+                    if (!target.exists() || target.readText(Charsets.UTF_8).trim() != token) {
+                        target.writeText(token, Charsets.UTF_8)
+                    }
+                    target.setReadable(false, false)
+                    target.setReadable(true, true)
+                    target.setWritable(false, false)
+                    target.setWritable(true, true)
+                    try { Os.chmod(target.absolutePath, 384) } catch (_: Exception) {}
+                }
+            }
+            token
+        }
     }
+
+    private val gatewayToken: String by lazy { ensureGatewayToken(context) }
 
     private val executor = Executors.newFixedThreadPool(3)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -74,37 +167,32 @@ class SystemGatewayServer(
     private fun handleClient(socket: Socket) {
         socket.use { client ->
             try {
-                val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.UTF_8))
-                val firstLine = reader.readLine() ?: return
-                val parts = firstLine.split(" ")
-                val method = parts.getOrNull(0) ?: "GET"
-                val rawPath = parts.getOrNull(1) ?: "/"
+                val input = BufferedInputStream(client.getInputStream())
+                val parsed = parseHttpRequest(input) ?: return
+                val rawPath = parsed.rawPath
+                val providedToken = parsed.providedToken
+                val body = parsed.body
 
-                var contentLength = 0
-                var headerLine = reader.readLine()
-                while (!headerLine.isNullOrEmpty()) {
-                    if (headerLine.startsWith("Content-Length:", ignoreCase = true)) {
-                        contentLength = headerLine.substringAfter(":").trim().toIntOrNull() ?: 0
-                    }
-                    headerLine = reader.readLine()
+                val endpoint = rawPath.removePrefix("/").substringBefore("?").trim()
+                val isPublicStatus = endpoint.isEmpty() || endpoint == "health"
+                val tokenValid = providedToken.isNotEmpty() && MessageDigest.isEqual(
+                    providedToken.toByteArray(Charsets.UTF_8),
+                    gatewayToken.toByteArray(Charsets.UTF_8)
+                )
+
+                val statusLine: String
+                val responseJson: JSONObject
+                if (!isPublicStatus && !tokenValid) {
+                    statusLine = "HTTP/1.1 401 Unauthorized"
+                    responseJson = JSONObject().put("ok", false).put("error", "Unauthorized gateway request")
+                } else {
+                    statusLine = "HTTP/1.1 200 OK"
+                    responseJson = dispatch(rawPath, body)
                 }
 
-                val body = if (contentLength > 0) {
-                    val buffer = CharArray(contentLength)
-                    var read = 0
-                    while (read < contentLength) {
-                        val n = reader.read(buffer, read, contentLength - read)
-                        if (n == -1) break
-                        read += n
-                    }
-                    String(buffer, 0, read)
-                } else ""
-
-                val responseJson = dispatch(rawPath, body)
                 val responseBytes = responseJson.toString().toByteArray(Charsets.UTF_8)
-
                 val out = client.getOutputStream()
-                val header = "HTTP/1.1 200 OK\r\n" +
+                val header = "$statusLine\r\n" +
                         "Content-Type: application/json; charset=utf-8\r\n" +
                         "Content-Length: ${responseBytes.size}\r\n" +
                         "Connection: close\r\n" +
@@ -250,7 +338,10 @@ class SystemGatewayServer(
             "browser/tab/new" -> return safeBrowserCall {
                 val url = json.optString("url").ifBlank { null }
                 val makeActive = json.optBoolean("active", true)
-                WebViewBrowserManager.createTab(context, url, makeActive)
+                val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
+                val allowlist = prefs.getString(AntigravityViewModel.KEY_BROWSER_ALLOWLIST, "").orEmpty()
+                val internetPolicy = resolveEffectiveInternetPolicy(prefs)
+                WebViewBrowserManager.createTab(context, url, makeActive, allowlist, internetPolicy)
             }
             "browser/tab/switch" -> return safeBrowserCall {
                 WebViewBrowserManager.switchTab(context, json.optString("tabId"))

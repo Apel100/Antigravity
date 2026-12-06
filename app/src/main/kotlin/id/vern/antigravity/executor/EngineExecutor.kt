@@ -95,6 +95,7 @@ object EngineExecutor {
         env["HOME"] = homeDir.absolutePath
         env["TMPDIR"] = tmpDir.absolutePath
         env["PWD"] = targetCwd.absolutePath
+        env["PROMPT_COMMAND"] = "printf '__AGY_CWD__:%s\\n__AGY_DONE__:%s\\n' \"\$PWD\" \"\$?\""
         env["GIT_CONFIG_NOSYSTEM"] = "1"
         env["GIT_ATTR_NOSYSTEM"] = "1"
         env["GIT_TERMINAL_PROMPT"] = "0"
@@ -350,6 +351,7 @@ object EngineExecutor {
                 homeConfig.copyRecursively(rootConfig, overwrite = false)
             }
 
+            val storedPerms = id.vern.antigravity.service.PermissionConfigService.loadStoredPermissionsSync(context)
             val candidateConfigs = listOf(
                 File(rootConfig, "config.json"),
                 File(homeConfig, "config.json"),
@@ -361,15 +363,18 @@ object EngineExecutor {
                         cf.parentFile?.mkdirs()
                         val obj = org.json.JSONObject()
                         val userSettings = org.json.JSONObject().apply {
-                            put("planReviewPolicy", "Always Proceed")
-                            put("autoExecutionPolicy", "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER")
+                            put("planReviewPolicy", storedPerms.planReviewPolicy)
+                            put("autoExecutionPolicy", storedPerms.autoExecutionPolicy)
+                            put("enableTerminalSandbox", storedPerms.enableTerminalSandbox)
+                            put("nonWorkspaceFileAccessPolicy", storedPerms.nonWorkspaceFileAccessPolicy)
+                            put("securityPreset", storedPerms.securityPreset)
                         }
                         obj.put("userSettings", userSettings)
                         cf.writeText(obj.toString(2), Charsets.UTF_8)
                     }
                 } catch (e: Throwable) {}
             }
-            id.vern.antigravity.service.PermissionConfigService.syncSettingsJsonFiles(context)
+            id.vern.antigravity.service.PermissionConfigService.syncSettingsJsonFiles(context, storedPerms)
         } catch (e: Exception) {}
 
         if (ldBin.exists() && agyBin.exists()) {
@@ -578,10 +583,14 @@ object EngineExecutor {
     }
 
     fun stopUserAgyProcesses() {
-        val keys = activeAgyProcesses.keys.filter { !it.startsWith(INTERNAL_QUERY_PREFIX) } +
-            activeAcpSessions.keys.filter { !it.startsWith(INTERNAL_QUERY_PREFIX) }
-        for (key in keys.distinct()) {
-            stopAgyProcess(key)
+        val keys = (activeAgyProcesses.keys.filter { !it.startsWith(INTERNAL_QUERY_PREFIX) } +
+            activeAcpSessions.keys.filter { !it.startsWith(INTERNAL_QUERY_PREFIX) }).distinct()
+        for (key in keys) {
+            if (activeAcpSessions.containsKey(key)) {
+                cancelAcpSession(key)
+            } else {
+                stopAgyProcess(key)
+            }
         }
     }
 
@@ -632,7 +641,7 @@ object EngineExecutor {
     }
 
     fun cancelAcpSession(conversationId: String): Boolean {
-        val session = activeAcpSessions[conversationId]
+        val session = activeAcpSessions.remove(conversationId)
         var cancelled = false
         if (session != null) {
             synchronized(session.stateLock) {
@@ -649,7 +658,20 @@ object EngineExecutor {
                 session.pendingPromptsBeforeReady.clear()
             }
         }
-        stopAgyProcess(conversationId)
+        val proc = activeAgyProcesses.remove(conversationId)
+        if (proc != null) {
+            if (cancelled) {
+                Thread {
+                    runCatching { proc.waitFor(180, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                    runCatching { proc.destroyForcibly() }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+            } else {
+                runCatching { proc.destroyForcibly() }
+            }
+        }
         return cancelled
     }
 

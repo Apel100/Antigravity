@@ -138,22 +138,36 @@ object TerminalSessionManager {
             try {
                 val reader = proc.inputStream.bufferedReader(Charsets.UTF_8)
                 val buf = StringBuilder()
+                var activePartialLine = false
                 var ch: Int
                 while (reader.read().also { ch = it } != -1) {
                     val c = ch.toChar()
                     if (c == '\r') {
-                        // Treat standalone CR as update/line end cleanly
+                        if (buf.isNotEmpty() && !buf.startsWith("__AGY_")) {
+                            val partial = buf.toString()
+                            buf.clear()
+                            appendLineToSession(sessionName, partial, isError = false, isUpdate = activePartialLine)
+                            activePartialLine = true
+                        } else {
+                            buf.clear()
+                        }
                         continue
                     } else if (c == '\n') {
                         val rawLine = buf.toString()
                         buf.clear()
-                        handlePtyOutputLine(sessionName, rawLine)
+                        handlePtyOutputLine(sessionName, rawLine, isUpdate = activePartialLine)
+                        activePartialLine = false
                     } else {
                         buf.append(c)
+                        if (!reader.ready() && buf.isNotEmpty() && !buf.startsWith("__AGY_")) {
+                            val partial = buf.toString()
+                            appendLineToSession(sessionName, partial, isError = false, isUpdate = activePartialLine)
+                            activePartialLine = true
+                        }
                     }
                 }
                 if (buf.isNotEmpty()) {
-                    handlePtyOutputLine(sessionName, buf.toString())
+                    handlePtyOutputLine(sessionName, buf.toString(), isUpdate = activePartialLine)
                 }
             } catch (_: Exception) {
             } finally {
@@ -168,11 +182,11 @@ object TerminalSessionManager {
         return true
     }
 
-    private fun handlePtyOutputLine(sessionName: String, rawLine: String) {
+    private fun handlePtyOutputLine(sessionName: String, rawLine: String, isUpdate: Boolean = false) {
         val stripped = cleanAnsi(rawLine)
         if (stripped.startsWith("__AGY_CWD__:")) {
             val newPath = stripped.removePrefix("__AGY_CWD__:").trim()
-            if (newPath.isNotBlank()) {
+            if (cwdTrackingEnabled.value && newPath.isNotBlank()) {
                 val dir = File(newPath)
                 if (dir.exists() && dir.isDirectory) {
                     currentWorkingDir = dir
@@ -193,7 +207,7 @@ object TerminalSessionManager {
             }
             return
         }
-        appendLineToSession(sessionName, rawLine, isError = false, isUpdate = false)
+        appendLineToSession(sessionName, rawLine, isError = false, isUpdate = isUpdate)
     }
 
     private fun closePtyProcess(sessionName: String) {
@@ -270,6 +284,36 @@ object TerminalSessionManager {
     private var isAgyFlushPending = false
     private val pendingAgyLines = java.util.concurrent.ConcurrentLinkedQueue<TerminalLine>()
 
+    private fun scheduleAgyFlush() {
+        if (isAgyFlushPending || currentSessionName.value != AGY_SESSION_NAME) return
+        isAgyFlushPending = true
+        mainHandler.postDelayed({ flushQueuedAgyLines() }, 30L)
+    }
+
+    private fun flushQueuedAgyLines() {
+        isAgyFlushPending = false
+        try {
+            if (currentSessionName.value == AGY_SESSION_NAME) {
+                var count = 0
+                while (!pendingAgyLines.isEmpty() && count < 200) {
+                    val l = pendingAgyLines.poll() ?: break
+                    lines.add(l)
+                    count++
+                }
+                if (lines.size > 50000) {
+                    lines.removeRange(0, lines.size - 50000)
+                }
+                if (!pendingAgyLines.isEmpty()) {
+                    scheduleAgyFlush()
+                }
+            } else {
+                pendingAgyLines.clear()
+            }
+        } catch (_: Exception) {
+            isAgyFlushPending = false
+        }
+    }
+
     fun appendAgyLine(text: String, isError: Boolean = false, isCommand: Boolean = false) {
         val clean = cleanAnsi(text)
         if (clean.isEmpty()) return
@@ -291,30 +335,8 @@ object TerminalSessionManager {
             }
         }
 
-        if (currentSessionName.value == AGY_SESSION_NAME && !isAgyFlushPending) {
-            isAgyFlushPending = true
-            mainHandler.postDelayed({
-                isAgyFlushPending = false
-                try {
-                    if (currentSessionName.value == AGY_SESSION_NAME) {
-                        var count = 0
-                        while (!pendingAgyLines.isEmpty() && count < 200) {
-                            val l = pendingAgyLines.poll() ?: break
-                            lines.add(l)
-                            count++
-                        }
-                        if (lines.size > 50000) {
-                            lines.removeRange(0, lines.size - 50000)
-                        }
-                        if (!pendingAgyLines.isEmpty()) {
-                            isAgyFlushPending = true
-                            mainHandler.postDelayed({ appendAgyLine("") }, 30L)
-                        }
-                    } else {
-                        pendingAgyLines.clear()
-                    }
-                } catch (_: Exception) {}
-            }, 30L)
+        if (currentSessionName.value == AGY_SESSION_NAME) {
+            scheduleAgyFlush()
         }
     }
 
@@ -367,12 +389,9 @@ object TerminalSessionManager {
         if (usePersistentPty) {
             isRunning.value = true
             val sent = scope.launch(Dispatchers.IO) {
-                val trackedCmd = if (cwdTrackingEnabled.value) {
-                    "$trimmed\nprintf '__AGY_CWD__:%s\\n' \"\$PWD\"\n"
-                } else {
-                    "$trimmed\n"
-                }
-                val ok = sendRawInput(context, trackedCmd)
+                // Rely on bash PROMPT_COMMAND for CWD/completion markers so interactive REPLs
+                // (python3, node, ssh, etc.) never receive raw shell printf syntax in stdin.
+                val ok = sendRawInput(context, "$trimmed\n")
                 if (!ok) {
                     mainHandler.post { isRunning.value = false }
                 }

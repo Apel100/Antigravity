@@ -472,7 +472,16 @@ class AntigravityViewModel : ViewModel() {
         val quickReply = intent.getStringExtra(id.vern.antigravity.service.NotificationActionReceiver.EXTRA_QUICK_REPLY)
         if (!quickReply.isNullOrBlank()) {
             intent.removeExtra(id.vern.antigravity.service.NotificationActionReceiver.EXTRA_QUICK_REPLY)
-            sendMessage(context, quickReply)
+            val appCtx = context.applicationContext ?: context
+            val pendingLoad = asyncStartupLoadJob
+            if (pendingLoad != null && pendingLoad.isActive) {
+                viewModelScope.launch {
+                    pendingLoad.join()
+                    sendMessage(appCtx, quickReply)
+                }
+            } else {
+                sendMessage(appCtx, quickReply)
+            }
             return
         }
         when (intent.action) {
@@ -2971,7 +2980,7 @@ class AntigravityViewModel : ViewModel() {
                     !effectiveContent.startsWith("$ ") &&
                     !effectiveContent.trim().equals("/help", ignoreCase = true)
 
-                if (canTrySteer && turnState != null) {
+                if (canTrySteer) {
                     val stagedPrompt = stageAttachmentsAndBuildPrompt(appContext, targetConvId, effectiveContent, attachments)
                     val steered = synchronized(turnState.lock) {
                         val accepted = if (EngineExecutor.hasAcpSession(targetConvId)) {
@@ -3124,7 +3133,8 @@ class AntigravityViewModel : ViewModel() {
             activeTurnStates.remove(targetConvId)
             activeExecutionJobs.remove(targetConvId)?.cancel()
             executingConversations.remove(targetConvId)
-            EngineExecutor.stopAgyProcess(targetConvId)
+            CustomApiExecutor.cancelTurn(targetConvId)
+            EngineExecutor.cancelAcpSession(targetConvId)
             updateConvMessages(targetConvId) { list ->
                 list.map { msg ->
                     if (msg.status == MessageStatus.SENDING) {
@@ -3146,7 +3156,8 @@ class AntigravityViewModel : ViewModel() {
             activeExecutionJobs.values.forEach { it.cancel() }
             activeExecutionJobs.clear()
             executingConversations.clear()
-            EngineExecutor.stopAgyProcess(null)
+            CustomApiExecutor.cancelAllTurns()
+            EngineExecutor.stopUserAgyProcesses()
             executionWakeLock.release(force = true)
             mutableChatMessages.update { list ->
                 list.map { msg ->

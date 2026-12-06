@@ -79,6 +79,27 @@ object CustomApiExecutor {
         val usage: ParsedTokenUsage? = null
     )
 
+    private val activeTurnJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
+    fun cancelTurn(conversationId: String) {
+        activeTurnJobs.remove(conversationId)?.cancel()
+    }
+
+    fun cancelAllTurns() {
+        val keys = activeTurnJobs.keys.toList()
+        keys.forEach { activeTurnJobs.remove(it)?.cancel() }
+    }
+
+    internal fun isAutoRunCommandsPreset(preset: String): Boolean {
+        val norm = preset.trim().lowercase()
+        return norm == "turbo" || norm == "turbo mode" || norm == "auto" || norm == "permissive"
+    }
+
+    internal fun isTurboPreset(preset: String): Boolean {
+        val norm = preset.trim().lowercase()
+        return norm == "turbo" || norm == "turbo mode"
+    }
+
     private class PendingOpenAiToolCall(
         var id: String = "",
         var name: String = "",
@@ -196,6 +217,11 @@ object CustomApiExecutor {
         onTextDelta: (String) -> Unit,
         onDiagnosticLog: (String) -> Unit
     ): CustomApiExecutionResult = withContext(Dispatchers.IO) {
+        val turnJob = coroutineContext[Job]
+        if (turnJob != null) {
+            activeTurnJobs[conversationId] = turnJob
+            turnJob.invokeOnCompletion { activeTurnJobs.remove(conversationId, turnJob) }
+        }
         val cleanKey = apiKey.trim()
         val cleanModel = CustomApiModelsService.rawModelId(modelId).trim()
         if (cleanKey.isBlank()) {
@@ -249,9 +275,9 @@ object CustomApiExecutor {
             nonWorkspaceFileAccess = nonWorkspaceFileAccess,
             internetAccess = internetAccess,
             internetAllowlistRaw = internetAllowlistRaw,
-            allowCommandsAlways = !securityPreset.equals("Request Review", ignoreCase = true),
+            allowCommandsAlways = isAutoRunCommandsPreset(securityPreset),
             allowNonWsAlways = nonWorkspaceFileAccess.equals("Allow", ignoreCase = true) ||
-                securityPreset.equals("Turbo", ignoreCase = true),
+                isTurboPreset(securityPreset),
             allowNetAlways = internetAccess.equals("Allow", ignoreCase = true) ||
                 internetAccess.isBlank()
         )
