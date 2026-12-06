@@ -16,9 +16,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -77,6 +79,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -112,6 +115,8 @@ import id.vern.antigravity.data.QueuedMessage
 import id.vern.antigravity.data.RunningTask
 import id.vern.antigravity.data.RunningSubagent
 import id.vern.antigravity.data.SlashAction
+import id.vern.antigravity.service.VoiceAssistantManager
+import id.vern.antigravity.service.VoiceInputLanguage
 import id.vern.antigravity.ui.theme.AntigravityBlue
 import id.vern.antigravity.ui.theme.AntigravityRed
 import kotlin.math.cos
@@ -181,7 +186,7 @@ private fun isPresetSelected(itemId: String, currentPreset: String): Boolean {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatInputBar(
     isExecuting: Boolean,
@@ -1232,33 +1237,110 @@ fun ChatInputBar(
                     }
 
                     Spacer(modifier = Modifier.width(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .requiredSize(32.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                if (onVoiceInputClick != null) {
-                                    onVoiceInputClick()
-                                } else {
-                                    try {
-                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                            putExtra(RecognizerIntent.EXTRA_PROMPT, voicePrompt)
+                    var showVoiceLangMenu by remember { mutableStateOf(false) }
+                    val currentVoiceLang by VoiceAssistantManager.voiceInputLanguage.collectAsState()
+                    LaunchedEffect(context) {
+                        VoiceAssistantManager.getVoiceInputLanguage(context)
+                    }
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .requiredSize(32.dp)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    onClick = {
+                                        if (onVoiceInputClick != null) {
+                                            onVoiceInputClick()
+                                        } else {
+                                            try {
+                                                val intent = VoiceAssistantManager.buildSpeechRecognizerIntent(
+                                                    context = context,
+                                                    prompt = voicePrompt
+                                                )
+                                                speechLauncher.launch(intent)
+                                            } catch (e: Exception) {
+                                                Toast.makeText(context, "$voiceUnavailableMsg: ${e.message}", Toast.LENGTH_SHORT).show()
+                                            }
                                         }
-                                        speechLauncher.launch(intent)
-                                    } catch (e: Exception) {
-                                        Toast.makeText(context, "$voiceUnavailableMsg: ${e.message}", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onLongClick = {
+                                        showVoiceLangMenu = true
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Mic,
+                                contentDescription = stringResource(R.string.chat_voice_input),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        MaterialTheme(
+                            shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(14.dp))
+                        ) {
+                            DropdownMenu(
+                                expanded = showVoiceLangMenu,
+                                onDismissRequest = { showVoiceLangMenu = false },
+                                modifier = Modifier
+                                    .width(230.dp)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .border(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
+                            ) {
+                                Text(
+                                    text = "Voice Input Language",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 6.dp)
+                                )
+                                VoiceInputLanguage.entries.forEach { lang ->
+                                    val selected = currentVoiceLang == lang
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                VoiceAssistantManager.setVoiceInputLanguage(context, lang)
+                                                showVoiceLangMenu = false
+                                                Toast.makeText(context, "Voice: ${lang.label}", Toast.LENGTH_SHORT).show()
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 9.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Language,
+                                            contentDescription = null,
+                                            tint = if (selected) AntigravityBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(
+                                            text = lang.label,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                fontSize = 13.sp
+                                            ),
+                                            color = if (selected) AntigravityBlue else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = AntigravityBlue,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                     }
                                 }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Mic,
-                            contentDescription = stringResource(R.string.chat_voice_input),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.width(4.dp))

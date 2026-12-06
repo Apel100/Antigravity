@@ -311,10 +311,10 @@ fun ChatScreen(
             VoiceAssistantManager.lastSpokenMessageId = lastMsg.id
             VoiceAssistantManager.speakResponse(context, lastMsg.content) {
                 if (VoiceAssistantManager.isVoiceLoopEnabled.value) {
-                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your reply...")
-                    }
+                    val intent = VoiceAssistantManager.buildSpeechRecognizerIntent(
+                        context = context,
+                        prompt = "Speak your reply..."
+                    )
                     runCatching { voiceLoopSpeechLauncher.launch(intent) }
                 }
             }

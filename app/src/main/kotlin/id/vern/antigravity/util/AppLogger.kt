@@ -42,9 +42,9 @@ object AppLogger {
                     logDir.mkdirs()
                 }
                 val logFile = File(logDir, "logs.txt")
-                val timeStr = timeFormat.format(Date())
-                val line = "[$timeStr] [$tag] $message\n"
                 synchronized(lock) {
+                    val timeStr = timeFormat.format(Date())
+                    val line = "[$timeStr] [$tag] $message\n"
                     logFile.appendText(line, Charsets.UTF_8)
                 }
             } catch (e: Throwable) {

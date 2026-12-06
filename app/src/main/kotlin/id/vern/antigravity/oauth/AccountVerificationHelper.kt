@@ -328,8 +328,18 @@ object AccountVerificationHelper {
         } catch (_: Exception) {
             return url
         }
-        val match = AUTHUSER_EMPTY_PARAM_REGEX.find(url) ?: return url
-        return url.replaceRange(match.range, "${match.groupValues[1]}authuser=$encodedEmail")
+        val match = AUTHUSER_EMPTY_PARAM_REGEX.find(url)
+        if (match != null) {
+            return url.replaceRange(match.range, "${match.groupValues[1]}authuser=$encodedEmail")
+        }
+        if (Regex("""[?&]authuser=[^&#]+""").containsMatchIn(url)) {
+            return url
+        }
+        val hashIdx = url.indexOf('#')
+        val base = if (hashIdx >= 0) url.substring(0, hashIdx) else url
+        val fragment = if (hashIdx >= 0) url.substring(hashIdx) else ""
+        val sep = if (base.contains('?')) "&" else "?"
+        return "${base}${sep}authuser=$encodedEmail$fragment"
     }
 
     fun resolveSignedInEmail(context: Context, stateEmail: String? = null): String? {

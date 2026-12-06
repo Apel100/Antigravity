@@ -781,7 +781,7 @@ migrations:  {
         try {
             serverSocket = ServerSocket().apply {
                 reuseAddress = true
-                bind(java.net.InetSocketAddress("0.0.0.0", CALLBACK_PORT))
+                bind(java.net.InetSocketAddress("127.0.0.1", CALLBACK_PORT))
             }
             activeServerSocket = serverSocket
 
@@ -809,6 +809,7 @@ migrations:  {
                 } catch (e: Exception) {
                     break
                 }
+                sock.soTimeout = 10_000
                 val reader = BufferedReader(InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8))
                 val reqLine = reader.readLine() ?: ""
                 val extracted = extractCodeFromRequest(reqLine)
@@ -876,7 +877,9 @@ migrations:  {
             }
         } finally {
             try { serverSocket?.close() } catch (e: Exception) {}
-            activeServerSocket = null
+            if (activeServerSocket === serverSocket) {
+                activeServerSocket = null
+            }
         }
     }
 

@@ -118,8 +118,9 @@ class MainActivity : ComponentActivity() {
                     onDismiss = { viewModel.dismissOtaUpdate() },
                     onStartDownload = { info -> viewModel.startOtaDownload(this@MainActivity, info) },
                     onInstallApk = { downloadId ->
-                        UpdateChecker(this@MainActivity).installApk(downloadId)
-                        viewModel.dismissOtaUpdate()
+                        if (UpdateChecker(this@MainActivity).installApk(downloadId)) {
+                            viewModel.dismissOtaUpdate()
+                        }
                     }
                 )
             }

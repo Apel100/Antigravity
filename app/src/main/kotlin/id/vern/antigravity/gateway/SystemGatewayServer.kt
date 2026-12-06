@@ -25,6 +25,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 class SystemGatewayServer(
@@ -124,7 +125,7 @@ class SystemGatewayServer(
 
     private val gatewayToken: String by lazy { ensureGatewayToken(context) }
 
-    private val executor = Executors.newFixedThreadPool(3)
+    private var executor: ExecutorService? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var serverSocket: ServerSocket? = null
     @Volatile
@@ -134,8 +135,10 @@ class SystemGatewayServer(
     fun start() {
         if (running) return
         running = true
+        val pool = Executors.newFixedThreadPool(4)
+        executor = pool
 
-        executor.execute {
+        pool.execute {
             try {
                 val socket = ServerSocket(port, 10, InetAddress.getByName("127.0.0.1"))
                 serverSocket = socket
@@ -144,7 +147,7 @@ class SystemGatewayServer(
                 while (running && !socket.isClosed) {
                     try {
                         val client = socket.accept()
-                        executor.execute { handleClient(client) }
+                        pool.execute { handleClient(client) }
                     } catch (e: Exception) {
                         if (!running) break
                     }
@@ -162,11 +165,16 @@ class SystemGatewayServer(
             serverSocket?.close()
         } catch (e: Exception) {}
         serverSocket = null
+        try {
+            executor?.shutdownNow()
+        } catch (e: Exception) {}
+        executor = null
     }
 
     private fun handleClient(socket: Socket) {
         socket.use { client ->
             try {
+                client.soTimeout = 10_000
                 val input = BufferedInputStream(client.getInputStream())
                 val parsed = parseHttpRequest(input) ?: return
                 val rawPath = parsed.rawPath

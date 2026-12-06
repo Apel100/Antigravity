@@ -11,6 +11,7 @@ import id.vern.antigravity.executor.EngineExecutor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.OutputStream
@@ -38,7 +39,7 @@ object TerminalSessionManager {
 
     private var initialized = false
     private var activeJob: Job? = null
-    private val scope = CoroutineScope(Dispatchers.Main + Job())
+    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val sessionProcesses = ConcurrentHashMap<String, Process>()
@@ -171,8 +172,9 @@ object TerminalSessionManager {
                 }
             } catch (_: Exception) {
             } finally {
-                sessionProcesses.remove(sessionName, proc)
-                sessionWriters.remove(sessionName)
+                if (sessionProcesses.remove(sessionName, proc)) {
+                    sessionWriters.remove(sessionName)
+                }
             }
         }.apply {
             isDaemon = true

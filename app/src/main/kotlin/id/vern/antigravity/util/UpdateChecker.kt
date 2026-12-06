@@ -348,7 +348,7 @@ class UpdateChecker(private val context: Context) {
         return dm.enqueue(request)
     }
 
-    fun installApk(downloadId: Long) {
+    fun installApk(downloadId: Long): Boolean {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (!context.packageManager.canRequestPackageInstalls()) {
@@ -357,7 +357,7 @@ class UpdateChecker(private val context: Context) {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     context.startActivity(intent)
-                    return
+                    return false
                 }
             }
 
@@ -366,14 +366,14 @@ class UpdateChecker(private val context: Context) {
 
             try {
                 val query = DownloadManager.Query().setFilterById(downloadId)
-                val cursor = dm.query(query)
                 var localUriString: String? = null
-                if (cursor != null && cursor.moveToFirst()) {
-                    val localUriIdx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
-                    if (localUriIdx >= 0) {
-                        localUriString = cursor.getString(localUriIdx)
+                dm.query(query)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val localUriIdx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+                        if (localUriIdx >= 0) {
+                            localUriString = cursor.getString(localUriIdx)
+                        }
                     }
-                    cursor.close()
                 }
 
                 if (!localUriString.isNullOrBlank()) {
@@ -399,7 +399,7 @@ class UpdateChecker(private val context: Context) {
             }
 
             if (contentUri == null) {
-                return
+                return false
             }
 
             val installIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -408,8 +408,10 @@ class UpdateChecker(private val context: Context) {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(installIntent)
+            return true
         } catch (e: Exception) {
             Log.e(TAG, "OTA install error: ${e.localizedMessage}", e)
+            return false
         }
     }
 
@@ -418,29 +420,40 @@ class UpdateChecker(private val context: Context) {
         var downloading = true
         while (downloading) {
             val cursor = dm.query(DownloadManager.Query().setFilterById(downloadId))
-            if (cursor != null && cursor.moveToFirst()) {
-                val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                when (status) {
-                    DownloadManager.STATUS_SUCCESSFUL -> {
-                        onState(AppUpdateState.ReadyToInstall(downloadId))
-                        downloading = false
-                    }
-                    DownloadManager.STATUS_FAILED -> {
+            if (cursor == null) {
+                onState(AppUpdateState.Idle)
+                downloading = false
+            } else {
+                cursor.use { c ->
+                    if (!c.moveToFirst()) {
                         onState(AppUpdateState.Idle)
                         downloading = false
-                    }
-                    else -> {
-                        val downloaded = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                        val total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
-                        if (total > 0) {
-                            val progress = ((downloaded * 100L) / total).toInt()
-                            onState(AppUpdateState.Downloading(progress))
+                    } else {
+                        val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                        when (status) {
+                            DownloadManager.STATUS_SUCCESSFUL -> {
+                                onState(AppUpdateState.ReadyToInstall(downloadId))
+                                downloading = false
+                            }
+                            DownloadManager.STATUS_FAILED -> {
+                                onState(AppUpdateState.Idle)
+                                downloading = false
+                            }
+                            else -> {
+                                val downloaded = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                                val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                                if (total > 0) {
+                                    val progress = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                    onState(AppUpdateState.Downloading(progress))
+                                }
+                            }
                         }
                     }
                 }
-                cursor.close()
             }
-            delay(300)
+            if (downloading) {
+                delay(300)
+            }
         }
     }
 

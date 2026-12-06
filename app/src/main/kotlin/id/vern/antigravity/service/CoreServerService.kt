@@ -46,10 +46,12 @@ class CoreServerService : Service() {
 
         fun stopService(context: Context) {
             val appContext = context.applicationContext ?: context
-            val intent = Intent(appContext, CoreServerService::class.java).apply {
-                action = ACTION_STOP
+            val intent = Intent(appContext, CoreServerService::class.java)
+            try {
+                appContext.stopService(intent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to stop CoreServerService: ${e.message}")
             }
-            appContext.startService(intent)
         }
     }
 
@@ -94,8 +96,10 @@ class CoreServerService : Service() {
             }
             ACTION_RESTART -> {
                 Log.i(TAG, "Restart action requested")
-                stopBackgroundDaemon()
-                startBackgroundDaemon()
+                serviceScope.launch {
+                    stopBackgroundDaemon()
+                    startBackgroundDaemon()
+                }
             }
         }
         return START_STICKY
@@ -116,7 +120,11 @@ class CoreServerService : Service() {
         Log.i(TAG, "Destroying CoreServerService...")
         serviceScope.cancel()
         dismissNotification()
-        stopBackgroundDaemon()
+        Thread { stopBackgroundDaemon() }.apply {
+            isDaemon = true
+            name = "agy-daemon-stop"
+            start()
+        }
         gatewayServer?.stop()
         wakeLockHolder.release(force = true)
         AppLogger.d("Engine", "CoreServerService stopped")

@@ -129,7 +129,7 @@ object SshWorkspaceService {
         } else {
             ""
         }
-        val remoteTarget = "$hostPart:${shellQuote(profile.remotePath.trimEnd('/') + "/.")}"
+        val remoteTarget = "$hostPart:${shellQuoteRemotePath(profile.remotePath.trimEnd('/') + "/.")}"
         return "${sshPrefix}scp -r $batchOpt-o StrictHostKeyChecking=accept-new -o ConnectTimeout=12 -P ${profile.port} $keyArg$remoteTarget ${shellQuote(localDestDir.absolutePath)}"
     }
 
@@ -138,7 +138,7 @@ object SshWorkspaceService {
             return@withContext Pair(false, "Host and username are required.")
         }
         val out = StringBuilder()
-        val cmd = buildSshCommand(profile, "uname -a && ls -la ${shellQuote(profile.remotePath)} | head -n 8")
+        val cmd = buildSshCommand(profile, "uname -a && ls -la ${shellQuoteRemotePath(profile.remotePath)} | head -n 8")
         val exit = EngineExecutor.executeCommand(context, cmd) { line, _ ->
             out.appendLine(line)
         }
@@ -148,7 +148,7 @@ object SshWorkspaceService {
 
     suspend fun listRemoteDirectory(context: Context, profile: SshServerProfile, remoteDir: String = profile.remotePath): Pair<Boolean, List<String>> = withContext(Dispatchers.IO) {
         val lines = mutableListOf<String>()
-        val cmd = buildSshCommand(profile, "ls -1ap ${shellQuote(remoteDir)} | head -n 60")
+        val cmd = buildSshCommand(profile, "ls -1ap ${shellQuoteRemotePath(remoteDir)} | head -n 60")
         val exit = EngineExecutor.executeCommand(context, cmd) { line, _ ->
             if (line.isNotBlank()) lines.add(line.trim())
         }
@@ -195,7 +195,7 @@ object SshWorkspaceService {
         val keyArg = if (profile.keyPath.isNotBlank()) "-i ${shellQuote(profile.keyPath)} " else ""
         val batchOpt = if (profile.password.isBlank()) "-o BatchMode=yes " else ""
         val sshPrefix = if (profile.password.isNotBlank()) "SSHPASS=${shellQuote(profile.password)} sshpass -e " else ""
-        val cmd = "${sshPrefix}scp $batchOpt-o StrictHostKeyChecking=accept-new -P ${profile.port} $keyArg${shellQuote(localFile.absolutePath)} $hostPart:${shellQuote(remoteDest)}"
+        val cmd = "${sshPrefix}scp $batchOpt-o StrictHostKeyChecking=accept-new -P ${profile.port} $keyArg${shellQuote(localFile.absolutePath)} $hostPart:${shellQuoteRemotePath(remoteDest)}"
         val out = StringBuilder()
         val exit = EngineExecutor.executeCommand(context, cmd) { line, _ ->
             if (line.isNotBlank()) out.appendLine(line)
@@ -216,6 +216,15 @@ object SshWorkspaceService {
         return sshDir.listFiles()?.filter {
             it.isFile && !it.name.endsWith(".pub") && it.name != "known_hosts" && it.name != "config"
         }.orEmpty()
+    }
+
+    internal fun shellQuoteRemotePath(path: String): String {
+        val trimmed = path.trim().ifEmpty { "~" }
+        return when {
+            trimmed == "~" -> "~"
+            trimmed.startsWith("~/") -> "~/" + shellQuote(trimmed.removePrefix("~/"))
+            else -> shellQuote(trimmed)
+        }
     }
 
     private fun shellQuote(s: String): String = "'" + s.replace("'", "'\"'\"'") + "'"

@@ -81,9 +81,11 @@ object NetworkDownloader {
                         Log.i(TAG, "Starting fresh download (total: $totalLength)")
                     }
                     416 -> {
+                        val contentRange = finalConn.getHeaderField("Content-Range")
+                        val remoteTotal = contentRange?.substringAfterLast('/')?.toLongOrNull()
                         finalConn.disconnect()
-                        if (dest.length() > 0) {
-                            onProgress?.invoke(dest.length(), dest.length())
+                        if (remoteTotal != null && remoteTotal > 0L && dest.length() == remoteTotal) {
+                            onProgress?.invoke(dest.length(), remoteTotal)
                             return true
                         }
                         dest.delete()

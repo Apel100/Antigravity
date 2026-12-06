@@ -319,7 +319,7 @@ object BootstrapInstaller {
                 val entryName = entry.name
                 val destFile = File(targetDir, entryName)
                 val destCanonical = destFile.canonicalPath
-                if (!destCanonical.startsWith(targetCanonical)) {
+                if (destCanonical != targetCanonical && !destCanonical.startsWith(targetCanonical + File.separator)) {
                     entry = zis.nextEntry
                     continue
                 }
