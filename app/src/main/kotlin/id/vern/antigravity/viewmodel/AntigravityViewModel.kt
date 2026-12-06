@@ -35,6 +35,7 @@ import id.vern.antigravity.data.MentionSuggestion
 import id.vern.antigravity.data.PendingPermissionPrompt
 import id.vern.antigravity.data.PendingQuestionPrompt
 import id.vern.antigravity.data.ProjectOverrides
+import id.vern.antigravity.data.SwarmBoardMessage
 import id.vern.antigravity.data.SwarmMemberInfo
 import id.vern.antigravity.data.TurnFileChanges
 import id.vern.antigravity.data.EngineStatus
@@ -459,6 +460,54 @@ class AntigravityViewModel : ViewModel() {
         mutablePendingInputText.value = null
     }
 
+    fun setPendingInputText(text: String) {
+        mutablePendingInputText.value = text
+    }
+
+    @Suppress("DEPRECATION")
+    fun handleIncomingIntent(context: Context, intent: Intent?) {
+        if (intent == null) return
+        val quickReply = intent.getStringExtra(id.vern.antigravity.service.NotificationActionReceiver.EXTRA_QUICK_REPLY)
+        if (!quickReply.isNullOrBlank()) {
+            intent.removeExtra(id.vern.antigravity.service.NotificationActionReceiver.EXTRA_QUICK_REPLY)
+            sendMessage(context, quickReply)
+            return
+        }
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+                val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                if (streamUri != null) {
+                    addAttachment(context, streamUri)
+                }
+                val combined = listOf(subject, text).filter { it.isNotEmpty() }.joinToString("\n\n")
+                if (combined.isNotEmpty()) {
+                    val cur = mutablePendingInputText.value.orEmpty()
+                    mutablePendingInputText.value = if (cur.isBlank()) combined else "$cur\n$combined"
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+                uris.take(5).forEach { uri -> addAttachment(context, uri) }
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+                if (text.isNotEmpty()) {
+                    val cur = mutablePendingInputText.value.orEmpty()
+                    mutablePendingInputText.value = if (cur.isBlank()) text else "$cur\n$text"
+                }
+            }
+            Intent.ACTION_VIEW -> {
+                val data = intent.data
+                if (data?.scheme.equals("antigravity", ignoreCase = true)) {
+                    val promptParam = data?.getQueryParameter("prompt") ?: data?.getQueryParameter("text")
+                    if (!promptParam.isNullOrBlank()) {
+                        mutablePendingInputText.value = promptParam
+                    }
+                }
+            }
+        }
+    }
+
     private val mutableIsBooting = MutableStateFlow(true)
     val isBooting: StateFlow<Boolean> = mutableIsBooting.asStateFlow()
 
@@ -678,6 +727,9 @@ class AntigravityViewModel : ViewModel() {
     private val mutableSwarmMembers = MutableStateFlow<List<SwarmMemberInfo>>(emptyList())
     val swarmMembers: StateFlow<List<SwarmMemberInfo>> = mutableSwarmMembers.asStateFlow()
 
+    private val mutableSwarmMessages = MutableStateFlow<List<SwarmBoardMessage>>(emptyList())
+    val swarmMessages: StateFlow<List<SwarmBoardMessage>> = mutableSwarmMessages.asStateFlow()
+
     val gitCurrentBranch: StateFlow<String> = gitStatusDelegate.currentBranch
     val gitBranches: StateFlow<List<String>> = gitStatusDelegate.branches
     val gitWorktrees: StateFlow<List<String>> = gitStatusDelegate.worktrees
@@ -692,6 +744,7 @@ class AntigravityViewModel : ViewModel() {
      * between MainActivity.onCreate and SplashScreen's bootEngine.
      */
     fun loadPreferences(context: Context, forceReload: Boolean = false) {
+        id.vern.antigravity.service.NotificationActionBus.bind(this)
         val appContext = context.applicationContext ?: context
         if (!hasLoadedThemePrefs || forceReload) {
             settingsPreferencesDelegate.loadPreferences(
@@ -875,6 +928,30 @@ class AntigravityViewModel : ViewModel() {
         return ov ?: securityPreset.value
     }
 
+    fun effectiveNonWorkspaceAccess(projectPath: String = workspacePath.value): String {
+        val ov = projectOverrides.value[projectPath]?.nonWorkspaceFileAccess?.takeIf { it.isNotBlank() }
+        if (ov != null) return ov
+        val policy = permissionState.value.nonWorkspaceFileAccessPolicy
+        return when {
+            policy.contains("DENY", ignoreCase = true) -> "Deny"
+            policy.contains("ASK", ignoreCase = true) -> "Ask"
+            else -> "Allow"
+        }
+    }
+
+    fun effectiveInternetAccess(projectPath: String = workspacePath.value): String {
+        val ov = projectOverrides.value[projectPath]?.internetAccess?.takeIf { it.isNotBlank() }
+        if (ov != null) return ov
+        return if (browserJsPolicy.value.equals("Deny", ignoreCase = true)) "Deny" else "Allow"
+    }
+
+    val sessionTokenStats: StateFlow<id.vern.antigravity.service.SessionTokenStats> =
+        id.vern.antigravity.service.TokenUsageTracker.globalStats
+
+    fun resetSessionTokenStats(context: Context) {
+        id.vern.antigravity.service.TokenUsageTracker.reset(context)
+    }
+
     fun resolvePermissionPrompt(optionId: String?) {
         permissionDecision = optionId
         activePermissionPrompt = null
@@ -1010,47 +1087,159 @@ class AntigravityViewModel : ViewModel() {
         }
     }
 
+    fun stageGitFile(context: Context, item: ChangedFileItem, onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            val (ok, msg) = gitStatusDelegate.stageFile(context, workspacePath.value, item.fullRelativePath)
+            addLog("Git", "stage ${item.fullRelativePath} -> $msg", isError = !ok)
+            onComplete(ok, msg)
+        }
+    }
+
+    fun unstageGitFile(context: Context, item: ChangedFileItem, onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            val (ok, msg) = gitStatusDelegate.unstageFile(context, workspacePath.value, item.fullRelativePath)
+            addLog("Git", "unstage ${item.fullRelativePath} -> $msg", isError = !ok)
+            onComplete(ok, msg)
+        }
+    }
+
+    fun discardGitFile(context: Context, item: ChangedFileItem, onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            val (ok, msg) = gitStatusDelegate.discardFile(context, workspacePath.value, item)
+            addLog("Git", "discard ${item.fullRelativePath} -> $msg", isError = !ok)
+            onComplete(ok, msg)
+        }
+    }
+
+    fun commitGitChanges(context: Context, message: String, onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            val (ok, msg) = gitStatusDelegate.commitChanges(context, workspacePath.value, message)
+            addLog("Git", "commit -> $msg", isError = !ok)
+            onComplete(ok, msg)
+        }
+    }
+
+    suspend fun generateGitCommitMessage(context: Context): String =
+        gitStatusDelegate.generateCommitMessage(
+            context = context,
+            workspacePath = workspacePath.value,
+            customApiEnabled = customApiEnabled.value,
+            customBaseUrl = customApiBaseUrl.value,
+            customApiKey = customApiKey.value,
+            customProtocol = customApiProtocol.value,
+            customModelId = selectedModelCliId.value?.takeIf { it.isNotBlank() } ?: selectedModel.value,
+            cliModelId = selectedModelCliId.value?.takeIf { it.isNotBlank() }
+        )
+
+    fun submitAllDiffReviews(context: Context) {
+        val all = mutableArtifactComments.value
+        if (all.isEmpty()) return
+        val message = buildString {
+            appendLine("Code review comments across changed files:")
+            all.forEach { (path, comments) ->
+                if (comments.isNotEmpty()) {
+                    appendLine("\n**$path**")
+                    comments.forEach { c ->
+                        val lineLabel = c.lineNumber?.let { "Line $it: " } ?: ""
+                        appendLine("- $lineLabel${c.text}")
+                    }
+                }
+            }
+        }.trim()
+        mutableArtifactComments.value = emptyMap()
+        if (message.isNotEmpty()) {
+            sendMessage(context, message)
+        }
+    }
+
     fun refreshSwarmState(context: Context) {
         viewModelScope.launch(Dispatchers.IO) {
             val members = mutableListOf<SwarmMemberInfo>()
+            val messages = mutableListOf<SwarmBoardMessage>()
             val swarmDirs = listOf(
                 File(context.filesDir, "home/.gemini/antigravity-cli/swarm"),
                 File(context.filesDir, ".gemini/antigravity-cli/swarm")
             )
             for (dir in swarmDirs) {
                 if (dir.exists() && dir.isDirectory) {
-                    dir.listFiles()?.filter { it.isFile && it.extension == "json" }?.forEach { f ->
-                        try {
-                            val obj = org.json.JSONObject(f.readText())
-                            val mArr = obj.optJSONArray("members")
-                            if (mArr != null) {
-                                for (i in 0 until mArr.length()) {
-                                    val m = mArr.optJSONObject(i) ?: continue
-                                    members.add(
-                                        SwarmMemberInfo(
-                                            name = m.optString("name", "worker-$i"),
-                                            model = m.optString("model", ""),
-                                            status = m.optString("status", "waiting")
+                    dir.walkTopDown().maxDepth(3).filter { it.isFile }.forEach { f ->
+                        when (f.extension.lowercase()) {
+                            "json" -> try {
+                                val obj = org.json.JSONObject(f.readText())
+                                val mArr = obj.optJSONArray("members")
+                                if (mArr != null) {
+                                    for (i in 0 until mArr.length()) {
+                                        val m = mArr.optJSONObject(i) ?: continue
+                                        members.add(
+                                            SwarmMemberInfo(
+                                                name = m.optString("name", "worker-$i"),
+                                                model = m.optString("model", ""),
+                                                status = m.optString("status", "waiting")
+                                            )
                                         )
-                                    )
+                                    }
                                 }
-                            }
-                        } catch (_: Exception) {}
+                                val msgArr = obj.optJSONArray("messages") ?: obj.optJSONArray("posts")
+                                if (msgArr != null) {
+                                    for (i in 0 until msgArr.length()) {
+                                        val msg = msgArr.optJSONObject(i) ?: continue
+                                        val body = msg.optString("text", msg.optString("content", msg.optString("body", ""))).trim()
+                                        if (body.isNotEmpty()) {
+                                            messages.add(
+                                                SwarmBoardMessage(
+                                                    sender = msg.optString("sender", msg.optString("from", msg.optString("author", "member"))),
+                                                    text = body,
+                                                    timestamp = msg.optString("timestamp", msg.optString("createdAt", ""))
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            } catch (_: Exception) {}
+                            "jsonl" -> try {
+                                f.readLines().takeLast(25).forEach { line ->
+                                    if (line.isBlank()) return@forEach
+                                    val msg = org.json.JSONObject(line)
+                                    val body = msg.optString("text", msg.optString("content", msg.optString("body", ""))).trim()
+                                    if (body.isNotEmpty()) {
+                                        messages.add(
+                                            SwarmBoardMessage(
+                                                sender = msg.optString("sender", msg.optString("from", "member")),
+                                                text = body,
+                                                timestamp = msg.optString("timestamp", "")
+                                            )
+                                        )
+                                    }
+                                }
+                            } catch (_: Exception) {}
+                        }
                     }
                 }
             }
             if (members.isEmpty() && runningSubagents.value.isNotEmpty()) {
                 runningSubagents.value.forEach { sub ->
+                    val name = sub.role.ifBlank { sub.typeName.ifBlank { "subagent" } }
                     members.add(
                         SwarmMemberInfo(
-                            name = sub.role.ifBlank { sub.typeName.ifBlank { "subagent" } },
+                            name = name,
                             model = selectedModel.value,
                             status = if (sub.isRunning) "working" else "done"
                         )
                     )
+                    val lastOutput = sub.prompt.trim()
+                    if (lastOutput.isNotEmpty()) {
+                        messages.add(
+                            SwarmBoardMessage(
+                                sender = name,
+                                text = (if (sub.isRunning) "[Running] " else "[Done] ") + lastOutput.take(220),
+                                timestamp = ""
+                            )
+                        )
+                    }
                 }
             }
             mutableSwarmMembers.value = members.distinctBy { it.name }
+            mutableSwarmMessages.value = messages.takeLast(12)
         }
     }
 
@@ -1951,7 +2140,41 @@ class AntigravityViewModel : ViewModel() {
     }
 
     fun stopSubagent(id: String) {
-        removeRunningSubagent(id)
+        val target = runningSubagents.value.firstOrNull { it.id == id || it.conversationId == id }
+        val convId = target?.conversationId ?: id
+        if (target?.isRunning == true) {
+            EngineExecutor.cancelAcpSession(convId)
+            activeExecutionJobs.remove(convId)?.cancel()
+            executingConversations.remove(convId)
+            completeSubagent(id)
+            addLog("Subagent", "Stopped subagent session: ${target.role.ifBlank { id }}")
+        } else {
+            removeRunningSubagent(id)
+        }
+    }
+
+    fun sendFollowUpToSubagent(context: Context, subagent: RunningSubagent, prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isEmpty()) return
+        val convId = subagent.conversationId
+        if (!convId.isNullOrBlank()) {
+            if (EngineExecutor.hasAcpSession(convId)) {
+                val ok = EngineExecutor.steerAcpTurn(convId, clean)
+                if (ok) {
+                    addLog("Subagent", "Steered follow-up into running subagent ${subagent.role}")
+                    return
+                }
+            }
+            val currentActive = activeConversationId.value
+            openSubagentAsActiveConversation(context, subagent)
+            sendMessage(context, clean)
+            if (!currentActive.isNullOrBlank() && currentActive != convId) {
+                addLog("Subagent", "Dispatched follow-up to subagent conversation $convId")
+            }
+        } else {
+            val prefix = if (subagent.role.isNotBlank()) "[Follow-up for ${subagent.role}] " else ""
+            sendMessage(context, "$prefix$clean")
+        }
     }
 
     fun loadSubagentMessages(context: Context, convId: String?): List<ChatMessage> {
@@ -4290,7 +4513,11 @@ class AntigravityViewModel : ViewModel() {
             TerminalSessionManager.appendAgyLine("Working Directory: ${validWsDir.absolutePath}")
         }
 
-        val currentSec = effectiveSecurityPreset(validWsDir?.absolutePath ?: vm.workspacePath.value)
+        val effectiveProj = validWsDir?.absolutePath ?: vm.workspacePath.value
+        val currentSec = effectiveSecurityPreset(effectiveProj)
+        val nonWsPolicy = effectiveNonWorkspaceAccess(effectiveProj)
+        val netPolicy = effectiveInternetAccess(effectiveProj)
+        val netAllowlist = vm.browserAllowlist.value
         val thoughtSb = StringBuilder()
         var thoughtStartMs = 0L
         var lastStreamUpdateMs = 0L
@@ -4309,6 +4536,10 @@ class AntigravityViewModel : ViewModel() {
             workingDir = validWsDir,
             securityPreset = currentSec,
             projectMemoryContext = turnContextPrep.projectMemory.takeIf { it.isNotBlank() },
+            conversationId = convId,
+            nonWorkspaceFileAccess = nonWsPolicy,
+            internetAccess = netPolicy,
+            internetAllowlistRaw = netAllowlist,
             onPermissionRequest = { promptReq ->
                 val latch = java.util.concurrent.CountDownLatch(1)
                 permissionDecision = null
@@ -4319,6 +4550,24 @@ class AntigravityViewModel : ViewModel() {
                 activePermissionPrompt = null
                 uiVm().mutablePendingPermissionPrompt.value = null
                 permissionDecision
+            },
+            onQuestionRequest = { questionReq ->
+                val latch = java.util.concurrent.CountDownLatch(1)
+                questionAnswers = null
+                questionLatch = latch
+                activeQuestionPrompt = questionReq
+                uiVm().mutablePendingQuestionPrompt.value = questionReq
+                latch.await(300_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                activeQuestionPrompt = null
+                uiVm().mutablePendingQuestionPrompt.value = null
+                questionAnswers
+            },
+            onSubagentUpdate = { sub ->
+                uiVm().mutableRunningSubagents.update { list ->
+                    val idx = list.indexOfFirst { it.id == sub.id }
+                    if (idx >= 0) list.toMutableList().apply { set(idx, sub) }
+                    else list + sub
+                }
             },
             onStepUpdate = { step ->
                 if (!step.isCompleted) {

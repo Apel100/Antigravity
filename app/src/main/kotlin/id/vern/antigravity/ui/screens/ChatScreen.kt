@@ -83,7 +83,17 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SystemUpdate
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
 import android.widget.Toast
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import id.vern.antigravity.ui.components.SshRemoteDialog
+import androidx.compose.material.icons.filled.VolumeOff
+import id.vern.antigravity.service.SearchResultCategory
+import id.vern.antigravity.service.VoiceAssistantManager
+import id.vern.antigravity.ui.components.CommandPaletteDialog
 import id.vern.antigravity.data.RunningSubagent
 import id.vern.antigravity.ui.components.AgentDetailsBottomSheet
 import id.vern.antigravity.ui.components.DialogBlurEffect
@@ -220,6 +230,10 @@ fun ChatScreen(
     var showSkillsDialog by remember { mutableStateOf(false) }
     var showPluginsDialog by remember { mutableStateOf(false) }
     var showInAppBrowser by remember { mutableStateOf(false) }
+    var showCommandPalette by remember { mutableStateOf(false) }
+    var showSshRemoteDialog by remember { mutableStateOf(false) }
+    val isVoiceLoopEnabled by VoiceAssistantManager.isVoiceLoopEnabled.collectAsStateWithLifecycle()
+    val isSpeakingVoice by VoiceAssistantManager.isSpeaking.collectAsStateWithLifecycle()
     var drawerSearchQuery by remember { mutableStateOf("") }
     var settingsInitialPage by remember { mutableStateOf(SettingsPage.MAIN) }
     val listState = rememberLazyListState()
@@ -271,6 +285,40 @@ fun ChatScreen(
         viewModel.refreshCliSlashCommands(context)
         viewModel.checkForCoreEngineUpdate(context)
         viewModel.checkForOtaUpdates(context)
+    }
+
+    val voiceLoopSpeechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spoken.isNullOrBlank()) {
+                viewModel.sendMessage(context, spoken)
+            }
+        }
+    }
+
+    LaunchedEffect(isExecuting, messages.lastOrNull()?.id, isVoiceLoopEnabled) {
+        if (!isVoiceLoopEnabled || isExecuting) return@LaunchedEffect
+        val lastMsg = messages.lastOrNull() ?: return@LaunchedEffect
+        if (lastMsg.role == MessageRole.ASSISTANT &&
+            lastMsg.content.isNotBlank() &&
+            lastMsg.id != VoiceAssistantManager.lastSpokenMessageId
+        ) {
+            VoiceAssistantManager.lastSpokenMessageId = lastMsg.id
+            VoiceAssistantManager.speakResponse(context, lastMsg.content) {
+                if (VoiceAssistantManager.isVoiceLoopEnabled.value) {
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your reply...")
+                    }
+                    runCatching { voiceLoopSpeechLauncher.launch(intent) }
+                }
+            }
+        }
     }
 
     val filePicker = rememberLauncherForActivityResult(
@@ -634,6 +682,19 @@ fun ChatScreen(
                                 ) {
                                     Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(14.dp))
                                 }
+                            } else {
+                                Text(
+                                    text = "Ctrl+K",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AntigravityBlue,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            scope.launch { drawerState.close() }
+                                            showCommandPalette = true
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
                             }
                         }
                     }
@@ -1445,6 +1506,21 @@ fun ChatScreen(
                 )
 
                 DropdownMenuItem(
+                    text = { Text("Remote SSH Workspace") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Dns,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    onClick = {
+                        showMenuDropdown = false
+                        showSshRemoteDialog = true
+                    }
+                )
+
+                DropdownMenuItem(
                     text = { Text("Fork Conversation") },
                     leadingIcon = {
                         Icon(
@@ -1734,6 +1810,36 @@ fun ChatScreen(
                                         color = Color.White
                                     )
                                 }
+                            }
+
+                            IconButton(onClick = { showCommandPalette = true }) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = "Command Palette & Global Search",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            IconButton(onClick = {
+                                val enabled = VoiceAssistantManager.toggleVoiceLoop()
+                                if (enabled) {
+                                    messages.lastOrNull()?.let { VoiceAssistantManager.lastSpokenMessageId = it.id }
+                                }
+                                Toast.makeText(
+                                    context,
+                                    if (enabled) "Voice loop enabled (reads replies & listens)" else "Voice loop off",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }) {
+                                Icon(
+                                    imageVector = if (isVoiceLoopEnabled) Icons.Default.RecordVoiceOver else Icons.Default.VolumeOff,
+                                    contentDescription = if (isVoiceLoopEnabled) "Disable Voice Loop" else "Enable Voice Loop",
+                                    tint = when {
+                                        isSpeakingVoice -> AntigravityGreen
+                                        isVoiceLoopEnabled -> AntigravityBlue
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
                             }
 
                             Box {
@@ -2276,6 +2382,68 @@ fun ChatScreen(
         PluginsManagementDialog(
             viewModel = viewModel,
             onDismiss = { showPluginsDialog = false }
+        )
+    }
+
+    if (showSshRemoteDialog) {
+        SshRemoteDialog(
+            onOpenSyncedWorkspace = { localMirrorPath ->
+                viewModel.addProject(context, localMirrorPath)
+                viewModel.setWorkspacePath(context, localMirrorPath)
+                Toast.makeText(context, "Opened synced SSH workspace", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showSshRemoteDialog = false }
+        )
+    }
+
+    if (showCommandPalette) {
+        CommandPaletteDialog(
+            workspacePath = currentWorkspace,
+            conversations = conversationHistory,
+            onSelectResult = { item ->
+                when (item.category) {
+                    SearchResultCategory.CONVERSATION -> {
+                        item.conversationSummary?.let { summary ->
+                            viewModel.loadConversation(context, summary)
+                        }
+                    }
+                    SearchResultCategory.FILE, SearchResultCategory.CODE_LINE -> {
+                        item.filePath?.let { path -> handleOpenFile(path) }
+                    }
+                    SearchResultCategory.COMMAND -> {
+                        item.slashCommand?.let { cmd ->
+                            viewModel.setPendingInputText("$cmd ")
+                        }
+                    }
+                    SearchResultCategory.ACTION -> {
+                        when (item.actionId) {
+                            "action:new_chat" -> viewModel.startNewConversation(context)
+                            "action:terminal" -> viewModel.requestOpenTerminal("")
+                            "action:browser" -> showInAppBrowser = true
+                            "action:git_review" -> {
+                                if (onOpenRightPanelTab != null) {
+                                    onOpenRightPanelTab(1, null)
+                                } else {
+                                    detailsBottomSheetTab = 1
+                                    showDetailsBottomSheet = true
+                                }
+                            }
+                            "action:ssh_remote" -> {
+                                showSshRemoteDialog = true
+                            }
+                            "action:settings_models" -> {
+                                settingsInitialPage = SettingsPage.MODELS_AND_USAGE
+                                showSettingsBottomSheet = true
+                            }
+                            "action:settings_security" -> {
+                                settingsInitialPage = SettingsPage.GENERAL
+                                showSettingsBottomSheet = true
+                            }
+                        }
+                    }
+                }
+            },
+            onDismiss = { showCommandPalette = false }
         )
     }
 }

@@ -9,6 +9,7 @@ import id.vern.antigravity.data.PendingQuestionPrompt
 import id.vern.antigravity.data.QuestionOptionItem
 import id.vern.antigravity.install.BootstrapInstaller
 import id.vern.antigravity.oauth.OAuthManager
+import id.vern.antigravity.service.TokenUsageTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -36,6 +37,83 @@ object EngineExecutor {
     fun invalidateEnvironment() {
         isEnvironmentHealed = false
         isGitPermissionsSet = false
+    }
+
+    fun openPersistentShellProcess(context: Context, workingDir: File? = null): Process? {
+        healEnvironment(context)
+
+        val filesDir = context.filesDir
+        val homeDir = File(filesDir, "home").apply { mkdirs() }
+        val tmpDir = File(filesDir, "tmp").apply { mkdirs() }
+        val targetCwd = if (workingDir != null && workingDir.exists() && workingDir.isDirectory) workingDir else homeDir
+
+        val prefixBin = File(filesDir, "usr/bin")
+        val runtimeBin = File(filesDir, "runtime/bin")
+        val engineBin = File(filesDir, "engine/bin")
+        val gitExecDir = File(filesDir, "usr/libexec/git-core")
+        val validGitExec = if (gitExecDir.exists() && gitExecDir.isDirectory) gitExecDir else null
+        val validGitTemplate = File(filesDir, "usr/share/git-core/templates").apply { mkdirs() }
+
+        val bashBin = when {
+            File(prefixBin, "bash").canExecute() -> File(prefixBin, "bash").absolutePath
+            File(runtimeBin, "bash").canExecute() -> File(runtimeBin, "bash").absolutePath
+            File(prefixBin, "sh").canExecute() -> File(prefixBin, "sh").absolutePath
+            else -> "/system/bin/sh"
+        }
+
+        val pythonBin = listOf(File(prefixBin, "python3"), File(runtimeBin, "python3"))
+            .firstOrNull { it.isFile && it.canExecute() }
+        val agyPty = File(prefixBin, "agy-pty")
+        if (agyPty.isFile && !agyPty.canExecute()) {
+            agyPty.setReadable(true, false)
+            agyPty.setExecutable(true, false)
+            try { Os.chmod(agyPty.absolutePath, 493) } catch (_: Exception) {}
+        }
+
+        val cmd = if (pythonBin != null && agyPty.isFile) {
+            listOf(pythonBin.absolutePath, "-u", agyPty.absolutePath, bashBin)
+        } else {
+            listOf(bashBin, "-i")
+        }
+
+        val pb = ProcessBuilder(cmd)
+        pb.directory(targetCwd)
+        pb.redirectErrorStream(true)
+
+        val env = pb.environment()
+        env.remove("LD_PRELOAD")
+        val prefixLib = File(filesDir, "usr/lib")
+        val certFile = File(filesDir, "usr/etc/tls/cert.pem")
+        val pathEnv = buildString {
+            if (prefixBin.exists()) append("${prefixBin.absolutePath}:")
+            if (validGitExec != null) append("${validGitExec.absolutePath}:")
+            if (engineBin.exists()) append("${engineBin.absolutePath}:")
+            if (runtimeBin.exists()) append("${runtimeBin.absolutePath}:")
+            append("/system/bin")
+        }
+        env["PREFIX"] = File(filesDir, "usr").absolutePath
+        env["HOME"] = homeDir.absolutePath
+        env["TMPDIR"] = tmpDir.absolutePath
+        env["PWD"] = targetCwd.absolutePath
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["GIT_ATTR_NOSYSTEM"] = "1"
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        if (validGitExec != null) env["GIT_EXEC_PATH"] = validGitExec.absolutePath
+        env["GIT_TEMPLATE_DIR"] = validGitTemplate.absolutePath
+        env["PATH"] = pathEnv
+        env["SHELL"] = bashBin
+        env["TERM"] = "xterm-256color"
+        env["LANG"] = "en_US.UTF-8"
+        env["LD_LIBRARY_PATH"] = "${prefixLib.absolutePath}:/system/lib64"
+        env["SSL_CERT_FILE"] = certFile.absolutePath
+        env["CURL_CA_BUNDLE"] = certFile.absolutePath
+        env["GIT_SSL_CAINFO"] = certFile.absolutePath
+        env["OPENSSL_CONF"] = File(filesDir, "usr/etc/tls/openssl.cnf").absolutePath
+        env["GODEBUG"] = "netdns=go"
+        env["AGY_APPLICATION_ID"] = context.packageName
+        env["APPLICATION_ID"] = context.packageName
+        env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
+        return runCatching { pb.start() }.getOrNull()
     }
 
     suspend fun executeCommand(
@@ -348,7 +426,7 @@ object EngineExecutor {
                 env["APPLICATION_ID"] = context.packageName
                 env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
 
-                streamProcess(pb, conversationId, onOutputLine)
+                streamProcess(pb, conversationId, onOutputLine, context)
             } catch (e: Exception) {
                 onOutputLine("Direct engine execution failed: ${e.message}", true)
                 -1
@@ -401,7 +479,7 @@ object EngineExecutor {
                 env["AGY_APPLICATION_ID"] = context.packageName
                 env["APPLICATION_ID"] = context.packageName
                 env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
-                streamProcess(pb, conversationId, onOutputLine)
+                streamProcess(pb, conversationId, onOutputLine, context)
             } catch (e: Exception) {
                 onOutputLine("Engine wrapper execution failed: ${e.message}", true)
                 -1
@@ -444,6 +522,17 @@ object EngineExecutor {
                 put("params", params)
             }
             writer.write(req.toString())
+            writer.newLine()
+            writer.flush()
+        }
+
+        fun sendRpcNotificationLocked(method: String, params: JSONObject) {
+            val note = JSONObject().apply {
+                put("jsonrpc", "2.0")
+                put("method", method)
+                put("params", params)
+            }
+            writer.write(note.toString())
             writer.newLine()
             writer.flush()
         }
@@ -542,6 +631,28 @@ object EngineExecutor {
         }
     }
 
+    fun cancelAcpSession(conversationId: String): Boolean {
+        val session = activeAcpSessions[conversationId]
+        var cancelled = false
+        if (session != null) {
+            synchronized(session.stateLock) {
+                if (session.phase != AcpTurnPhase.CLOSING && session.sessionId.isNotBlank()) {
+                    runCatching {
+                        session.sendRpcNotificationLocked(
+                            "session/cancel",
+                            JSONObject().apply { put("sessionId", session.sessionId) }
+                        )
+                        cancelled = true
+                    }
+                }
+                session.phase = AcpTurnPhase.CLOSING
+                session.pendingPromptsBeforeReady.clear()
+            }
+        }
+        stopAgyProcess(conversationId)
+        return cancelled
+    }
+
     fun stopAgyProcess(conversationId: String? = null) {
         if (conversationId != null) {
             activeAcpSessions.remove(conversationId)?.let { session ->
@@ -591,7 +702,8 @@ object EngineExecutor {
     private fun streamProcess(
         pb: ProcessBuilder,
         conversationId: String = DEFAULT_PROCESS_KEY,
-        onOutputLine: (String, Boolean) -> Unit
+        onOutputLine: (String, Boolean) -> Unit,
+        appContext: Context? = null
     ): Int {
         val process = try {
             pb.start()
@@ -607,7 +719,17 @@ object EngineExecutor {
                     BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8)).use { reader ->
                         var line: String?
                         while (reader.readLine().also { line = it } != null) {
-                            line?.let { onOutputLine(it, false) }
+                            line?.let { textLine ->
+                                if (textLine.trimStart().startsWith("{")) {
+                                    runCatching {
+                                        val obj = JSONObject(textLine)
+                                        TokenUsageTracker.parseUsageJson(obj)?.let { usage ->
+                                            TokenUsageTracker.recordTurnUsage(appContext, conversationId, usage, "agy-cli")
+                                        }
+                                    }
+                                }
+                                onOutputLine(textLine, false)
+                            }
                         }
                     }
                 } catch (e: Exception) {}
@@ -1107,6 +1229,9 @@ object EngineExecutor {
                     val method = msg.optString("method")
                     if (method == "session/update") {
                         val upd = msg.optJSONObject("params")?.optJSONObject("update") ?: continue
+                        TokenUsageTracker.parseUsageJson(upd)?.let { usage ->
+                            TokenUsageTracker.recordTurnUsage(context, conversationId, usage, "agy-acp")
+                        }
                         when (upd.optString("sessionUpdate")) {
                             "agent_thought_chunk" -> {
                                 val chunk = upd.optJSONObject("content")?.optString("text", "") ?: ""
@@ -1366,6 +1491,9 @@ object EngineExecutor {
             }
 
             promptCompletedCleanly = true
+            TokenUsageTracker.parseUsageJson(promptResp.optJSONObject("result"))?.let { usage ->
+                TokenUsageTracker.recordTurnUsage(context, conversationId, usage, "agy-acp")
+            }
             onOutputLine(JSONObject().apply {
                 put("event", "result")
                 put("conversation_id", activeSessionId)

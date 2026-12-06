@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.SmartToy
@@ -38,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -350,6 +352,44 @@ fun SubagentChatBottomSheet(
                             )
                         }
                     }
+                }
+            }
+
+            // Follow-up input bar for sending steer/follow-up instructions directly to subagent
+            var followUpText by remember(subagent.id) { mutableStateOf("") }
+            HorizontalDivider(
+                thickness = 0.6.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                OutlinedTextField(
+                    value = followUpText,
+                    onValueChange = { followUpText = it },
+                    placeholder = { Text("Send follow-up to subagent...", fontSize = 12.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                IconButton(
+                    onClick = {
+                        val trimmed = followUpText.trim()
+                        if (trimmed.isNotEmpty()) {
+                            followUpText = ""
+                            viewModel.sendFollowUpToSubagent(context, subagent, trimmed)
+                        }
+                    },
+                    enabled = followUpText.isNotBlank()
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send follow-up",
+                        tint = if (followUpText.isNotBlank()) AntigravityBlue else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    )
                 }
             }
         }

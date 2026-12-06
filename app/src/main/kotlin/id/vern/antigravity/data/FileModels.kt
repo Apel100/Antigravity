@@ -39,8 +39,27 @@ data class OpenTab(
 data class ChangedFileItem(
     val name: String,
     val relativePath: String,
-    val isKotlin: Boolean = false
-)
+    val isKotlin: Boolean = false,
+    val indexStatus: Char = ' ',
+    val workTreeStatus: Char = 'M'
+) {
+    val fullRelativePath: String
+        get() = if (relativePath.isNotBlank()) "$relativePath/$name" else name
+
+    val isStaged: Boolean
+        get() = indexStatus != ' ' && indexStatus != '?'
+
+    val hasUnstagedChanges: Boolean
+        get() = workTreeStatus != ' ' || indexStatus == '?'
+
+    val statusBadge: String
+        get() = when {
+            indexStatus == '?' && workTreeStatus == '?' -> "?"
+            isStaged && workTreeStatus != ' ' -> "${indexStatus}${workTreeStatus}"
+            isStaged -> "$indexStatus"
+            else -> "$workTreeStatus"
+        }.trim().ifEmpty { "M" }
+}
 
 data class ArtifactFileItem(
     val name: String,

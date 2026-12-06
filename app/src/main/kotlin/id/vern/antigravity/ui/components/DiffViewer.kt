@@ -3,6 +3,7 @@ package id.vern.antigravity.ui.components
 import id.vern.antigravity.ui.theme.SemanticColors
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,18 +21,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -65,11 +73,14 @@ fun DiffViewer(
     onApplyChanges: () -> Unit,
     onDiscardChanges: () -> Unit,
     onBack: () -> Unit,
+    onAddLineComment: ((lineNumber: Int?, snippet: String, comment: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val diffLines = remember(originalText, modifiedText) {
         computeDiff(originalText, modifiedText)
     }
+    var commentTargetLine by remember { mutableStateOf<DiffLine?>(null) }
+    var commentDraft by remember { mutableStateOf("") }
 
     val additions = diffLines.count { it.type == DiffLineType.ADDED }
     val deletions = diffLines.count { it.type == DiffLineType.REMOVED }
@@ -162,6 +173,14 @@ fun DiffViewer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(bg)
+                        .then(
+                            if (onAddLineComment != null) {
+                                Modifier.clickable {
+                                    commentTargetLine = line
+                                    commentDraft = ""
+                                }
+                            } else Modifier
+                        )
                         .padding(vertical = 1.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -197,6 +216,50 @@ fun DiffViewer(
                 }
             }
         }
+    }
+
+    if (commentTargetLine != null && onAddLineComment != null) {
+        val target = commentTargetLine!!
+        val lineNo = target.newLineNum ?: target.oldLineNum
+        AlertDialog(
+            onDismissRequest = { commentTargetLine = null },
+            shape = RoundedCornerShape(14.dp),
+            title = { Text("Comment on ${lineNo?.let { "Line $it" } ?: "Diff Line"}", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = target.text.trim().take(120),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = commentDraft,
+                        onValueChange = { commentDraft = it },
+                        label = { Text("Review comment") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = commentDraft.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onAddLineComment(lineNo, target.text, trimmed)
+                        }
+                        commentTargetLine = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AntigravityGreen)
+                ) {
+                    Text("Add Comment", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { commentTargetLine = null }) { Text("Cancel") }
+            }
+        )
     }
 }
 

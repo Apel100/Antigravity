@@ -75,3 +75,9 @@ data class SwarmMemberInfo(
     val model: String = "",
     val status: String = "working"
 )
+
+data class SwarmBoardMessage(
+    val sender: String,
+    val text: String,
+    val timestamp: String = ""
+)

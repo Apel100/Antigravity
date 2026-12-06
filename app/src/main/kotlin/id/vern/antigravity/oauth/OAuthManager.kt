@@ -177,8 +177,8 @@ migrations:  {
                             if (needsUpdate) {
                                 target.parentFile?.mkdirs()
                                 target.writeText(content, Charsets.UTF_8)
-                                target.setReadable(true, false)
-                                target.setWritable(true, false)
+                                target.setReadable(true, true)
+                                target.setWritable(true, true)
                             }
                         } catch (e: Exception) {}
                     }
@@ -198,17 +198,17 @@ migrations:  {
                 val jetskiState = File(dir, "jetski_state.pbtxt")
                 if (!jetskiState.exists() || jetskiState.length() == 0L) {
                     jetskiState.writeText(JETSKI_STATE_CONTENT, Charsets.UTF_8)
-                    jetskiState.setReadable(true, false)
+                    jetskiState.setReadable(true, true)
                 }
                 val agyState = File(dir, "antigravity_state.pbtxt")
                 if (!agyState.exists() || agyState.length() == 0L) {
                     agyState.writeText(JETSKI_STATE_CONTENT, Charsets.UTF_8)
-                    agyState.setReadable(true, false)
+                    agyState.setReadable(true, true)
                 }
                 val idFile = File(dir, "installation_id")
                 if (!idFile.exists() || idFile.length() == 0L) {
                     idFile.writeText(INSTALLATION_ID, Charsets.UTF_8)
-                    idFile.setReadable(true, false)
+                    idFile.setReadable(true, true)
                 }
             } catch (e: Exception) {}
         }
@@ -506,8 +506,8 @@ migrations:  {
             try {
                 target.parentFile?.mkdirs()
                 target.writeText(tokenJson, Charsets.UTF_8)
-                target.setReadable(true, false)
-                target.setWritable(true, false)
+                target.setReadable(true, true)
+                target.setWritable(true, true)
             } catch (e: Exception) {}
         }
         syncCompanionStateFiles(context)
@@ -541,8 +541,8 @@ migrations:  {
             try {
                 target.parentFile?.mkdirs()
                 target.writeText(finalJsonStr, Charsets.UTF_8)
-                target.setReadable(true, false)
-                target.setWritable(true, false)
+                target.setReadable(true, true)
+                target.setWritable(true, true)
             } catch (e: Exception) {}
         }
         syncCompanionStateFiles(context)

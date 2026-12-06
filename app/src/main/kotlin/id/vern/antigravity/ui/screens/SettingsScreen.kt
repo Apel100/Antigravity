@@ -2651,6 +2651,7 @@ fun CustomizationsSettingsPage(
     val hooksRawJson by viewModel.hooksRawJson.collectAsStateWithLifecycle()
     val mcpServers by viewModel.mcpServers.collectAsStateWithLifecycle()
     val tokenStats by viewModel.tokenUsageStats.collectAsStateWithLifecycle()
+    val sessionTokens by viewModel.sessionTokenStats.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.refreshRules(context)
@@ -2715,6 +2716,38 @@ fun CustomizationsSettingsPage(
                         onToggleBreakdown = { showOtherBreakdown = !showOtherBreakdown },
                         breakdowns = tokenStats.skillsBreakdowns
                     )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Live Session Tokens (${sessionTokens.turnCount} turns · ${sessionTokens.source})",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "In: %,d · Out: %,d · Cached: %,d · Total: %,d".format(
+                                    sessionTokens.totalInputTokens,
+                                    sessionTokens.totalOutputTokens,
+                                    sessionTokens.totalCachedTokens,
+                                    sessionTokens.grandTotalTokens
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (sessionTokens.grandTotalTokens > 0L) {
+                            TextButton(onClick = { viewModel.resetSessionTokenStats(context) }) {
+                                Text("Reset", fontSize = 11.5.sp)
+                            }
+                        }
+                    }
                 }
             }
 

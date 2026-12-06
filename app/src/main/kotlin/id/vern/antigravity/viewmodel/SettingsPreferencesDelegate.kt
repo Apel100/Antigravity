@@ -10,6 +10,8 @@ import id.vern.antigravity.service.PermissionConfigService
 import id.vern.antigravity.service.PermissionGrantsState
 import id.vern.antigravity.service.PermissionRule
 import id.vern.antigravity.service.RuleConfigService
+import id.vern.antigravity.service.TokenUsageTracker
+import id.vern.antigravity.util.SecurePrefsHelper
 import id.vern.antigravity.service.RuleItem
 import id.vern.antigravity.data.AccentColor
 import id.vern.antigravity.data.AppearanceConfig
@@ -191,7 +193,8 @@ class SettingsPreferencesDelegate {
 
         val customApiBase = prefs.getString(AntigravityViewModel.KEY_CUSTOM_API_BASE_URL, CustomApiModelsService.DEFAULT_BASE_URL)
             ?.takeIf { it.isNotBlank() } ?: CustomApiModelsService.DEFAULT_BASE_URL
-        val customApiKey = prefs.getString(AntigravityViewModel.KEY_CUSTOM_API_KEY, "") ?: ""
+        val customApiKey = SecurePrefsHelper.getSecretString(prefs, AntigravityViewModel.KEY_CUSTOM_API_KEY, "")
+        TokenUsageTracker.loadSaved(context)
         val customApiProto = prefs.getString(AntigravityViewModel.KEY_CUSTOM_API_PROTOCOL, CustomApiModelsService.DEFAULT_PROTOCOL)
             ?.takeIf { it.isNotBlank() } ?: CustomApiModelsService.DEFAULT_PROTOCOL
         val customApiEnabled = prefs.getBoolean(AntigravityViewModel.KEY_CUSTOM_API_ENABLED, customApiKey.isNotBlank())
@@ -287,12 +290,12 @@ class SettingsPreferencesDelegate {
         mutableCustomApiProtocol.value = cleanProto
 
         val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
+        val editor = prefs.edit()
             .putBoolean(AntigravityViewModel.KEY_CUSTOM_API_ENABLED, enabled)
             .putString(AntigravityViewModel.KEY_CUSTOM_API_BASE_URL, normUrl)
-            .putString(AntigravityViewModel.KEY_CUSTOM_API_KEY, cleanKey)
             .putString(AntigravityViewModel.KEY_CUSTOM_API_PROTOCOL, cleanProto)
-            .apply()
+        SecurePrefsHelper.putSecretString(editor, AntigravityViewModel.KEY_CUSTOM_API_KEY, cleanKey)
+        editor.apply()
         onLog("CustomAPI", "Saved config (enabled=$enabled, protocol=$cleanProto, baseUrl=$normUrl)")
     }
 

@@ -1,5 +1,6 @@
 package id.vern.antigravity.ui
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -49,6 +50,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         viewModel.loadPreferences(this)
+        viewModel.handleIncomingIntent(this, intent)
         enableEdgeToEdge()
         updateSystemBarsForOrientation(resources.configuration.orientation)
 
@@ -122,6 +124,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        viewModel.handleIncomingIntent(this, intent)
     }
 
     override fun onResume() {

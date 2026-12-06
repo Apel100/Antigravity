@@ -111,6 +111,8 @@ def main():
             "  scroll [deltaY|--top|--bottom]\n"
             "  eval <script>\n"
             "  screenshot [path]\n"
+            "  tabs | tab-new [url] | tab-switch <tabId> | tab-close <tabId>\n"
+            "  console [--clear] | network [--clear]\n"
             "  back | forward | reload | status"
         )
         return
@@ -156,6 +158,19 @@ def main():
     elif cmd == "screenshot":
         payload = {"path": args[1]} if len(args) >= 2 else {}
         res = call("browser/screenshot", payload)
+    elif cmd == "tabs":
+        res = call("browser/tabs", {})
+    elif cmd == "tab-new":
+        payload = {"url": args[1]} if len(args) >= 2 else {}
+        res = call("browser/tab/new", payload)
+    elif cmd == "tab-switch" and len(args) >= 2:
+        res = call("browser/tab/switch", {"tabId": args[1]})
+    elif cmd == "tab-close" and len(args) >= 2:
+        res = call("browser/tab/close", {"tabId": args[1]})
+    elif cmd == "console":
+        res = call("browser/console", {"clear": "--clear" in args[1:]})
+    elif cmd == "network":
+        res = call("browser/network", {"clear": "--clear" in args[1:]})
     elif cmd in ("back", "forward", "reload", "status"):
         res = call(f"browser/{cmd}", {})
     else:
@@ -326,6 +341,40 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}}
     },
     {
+        "name": "browser_tabs",
+        "description": "Manage multi-tab WebView sessions (list, new, switch, close).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "new", "switch", "close"], "default": "list"},
+                "tab_id": {"type": "string", "description": "Tab ID for switch/close"},
+                "url": {"type": "string", "description": "Optional initial URL for new tab"}
+            }
+        }
+    },
+    {
+        "name": "browser_console",
+        "description": "Read captured JS console.log/warn/error and window errors from the active tab.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tab_id": {"type": "string"},
+                "clear": {"type": "boolean", "default": False}
+            }
+        }
+    },
+    {
+        "name": "browser_network",
+        "description": "Read captured fetch/XHR/HTTP network requests and errors from the active tab.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tab_id": {"type": "string"},
+                "clear": {"type": "boolean", "default": False}
+            }
+        }
+    },
+    {
         "name": "device_clipboard_get",
         "description": "Read the current text from the Android device clipboard.",
         "inputSchema": {"type": "object", "properties": {}}
@@ -388,6 +437,19 @@ def dispatch_tool(name, args):
         return call_gateway("browser/screenshot", payload)
     if name == "browser_back":
         return call_gateway("browser/back", {})
+    if name == "browser_tabs":
+        act = args.get("action", "list")
+        if act == "new":
+            return call_gateway("browser/tab/new", {"url": args.get("url", "")})
+        if act == "switch":
+            return call_gateway("browser/tab/switch", {"tabId": args.get("tab_id", "")})
+        if act == "close":
+            return call_gateway("browser/tab/close", {"tabId": args.get("tab_id", "")})
+        return call_gateway("browser/tabs", {})
+    if name == "browser_console":
+        return call_gateway("browser/console", {"tabId": args.get("tab_id", ""), "clear": bool(args.get("clear", False))})
+    if name == "browser_network":
+        return call_gateway("browser/network", {"tabId": args.get("tab_id", ""), "clear": bool(args.get("clear", False))})
     if name == "device_clipboard_get":
         return call_gateway("clipboard", {})
     if name == "device_clipboard_set":

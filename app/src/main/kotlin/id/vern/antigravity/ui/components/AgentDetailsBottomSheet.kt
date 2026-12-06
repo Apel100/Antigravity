@@ -50,7 +50,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -67,10 +70,16 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Upload
+import id.vern.antigravity.ui.theme.AntigravityAmber
+import id.vern.antigravity.viewmodel.GitStatusDelegate
+import id.vern.antigravity.viewmodel.ParsedDiffLine
+import kotlinx.coroutines.launch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
@@ -235,6 +244,7 @@ fun AgentDetailsPanelContent(
     val daemonTasks by viewModel.daemonTasks.collectAsStateWithLifecycle()
     val knowledgeWorkLayout by viewModel.knowledgeWorkLayout.collectAsStateWithLifecycle()
     val swarmMembers by viewModel.swarmMembers.collectAsStateWithLifecycle()
+    val swarmMessages by viewModel.swarmMessages.collectAsStateWithLifecycle()
     val artifactComments by viewModel.artifactComments.collectAsStateWithLifecycle()
     val gitCurrentBranch by viewModel.gitCurrentBranch.collectAsStateWithLifecycle()
     val gitBranches by viewModel.gitBranches.collectAsStateWithLifecycle()
@@ -503,7 +513,7 @@ fun AgentDetailsPanelContent(
                             }
                         }
 
-                        if (swarmMembers.isNotEmpty()) {
+                        if (swarmMembers.isNotEmpty() || swarmMessages.isNotEmpty()) {
                             item {
                                 AccordionHeader(
                                     title = "Swarm Board",
@@ -532,6 +542,42 @@ fun AgentDetailsPanelContent(
                                             Spacer(modifier = Modifier.width(6.dp))
                                         }
                                         Text(member.status, style = MaterialTheme.typography.labelSmall, color = AntigravityBlue)
+                                    }
+                                }
+                                if (swarmMessages.isNotEmpty()) {
+                                    items(swarmMessages) { msg ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 24.dp, vertical = 3.dp)
+                                        ) {
+                                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(
+                                                        text = msg.sender,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = AntigravityBlue
+                                                    )
+                                                    if (msg.timestamp.isNotBlank()) {
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text(
+                                                            text = msg.timestamp,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = msg.text,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 4,
+                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1131,6 +1177,11 @@ fun AgentDetailsPanelContent(
                         "markdown" to R.string.agent_review_filter_markdown
                     )
 
+                    val totalDiffComments = remember(artifactComments) { artifactComments.values.sumOf { it.size } }
+                    var fileToDiscard by remember { mutableStateOf<ChangedFileItem?>(null) }
+                    var diffCommentTarget by remember { mutableStateOf<Pair<String, ParsedDiffLine>?>(null) }
+                    var diffCommentText by remember { mutableStateOf("") }
+
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1305,6 +1356,19 @@ fun AgentDetailsPanelContent(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Push", fontSize = 11.sp)
                             }
+                            if (totalDiffComments > 0) {
+                                Button(
+                                    onClick = { viewModel.submitAllDiffReviews(context) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = AntigravityGreen),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(28.dp)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(12.dp), tint = Color.White)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Review ($totalDiffComments)", fontSize = 11.sp, color = Color.White)
+                                }
+                            }
                         }
 
                         AnimatedVisibility(
@@ -1365,7 +1429,8 @@ fun AgentDetailsPanelContent(
                                 }
                             } else {
                                 items(filteredFiles) { file ->
-                                    val fullRelPath = if (file.relativePath.isNotBlank()) "${file.relativePath}/${file.name}" else file.name
+                                    val fullRelPath = file.fullRelativePath
+                                    val fileComments = artifactComments[fullRelPath].orEmpty()
                                     var itemExpanded by remember(expandAllDiffs) { mutableStateOf(expandAllDiffs) }
 
                                     LaunchedEffect(itemExpanded) {
@@ -1393,7 +1458,21 @@ fun AgentDetailsPanelContent(
                                             ) {
                                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                                     FileBadgeIcon(fileName = file.name)
-                                                    Spacer(modifier = Modifier.width(10.dp))
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Surface(
+                                                        shape = RoundedCornerShape(4.dp),
+                                                        color = if (file.isStaged) AntigravityGreen.copy(alpha = 0.2f) else AntigravityAmber.copy(alpha = 0.2f)
+                                                    ) {
+                                                        Text(
+                                                            text = file.statusBadge,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            color = if (file.isStaged) AntigravityGreen else AntigravityAmber,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.width(8.dp))
                                                     Text(
                                                         text = file.name,
                                                         style = MaterialTheme.typography.bodyMedium,
@@ -1409,12 +1488,44 @@ fun AgentDetailsPanelContent(
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
-                                                Icon(
-                                                    imageVector = if (itemExpanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    if (file.isStaged) {
+                                                        IconButton(
+                                                            onClick = {
+                                                                viewModel.unstageGitFile(context, file) { _, msg ->
+                                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                                }
+                                                            },
+                                                            modifier = Modifier.size(28.dp)
+                                                        ) {
+                                                            Icon(Icons.Default.Remove, contentDescription = "Unstage file", tint = AntigravityAmber, modifier = Modifier.size(16.dp))
+                                                        }
+                                                    }
+                                                    if (file.hasUnstagedChanges || !file.isStaged) {
+                                                        IconButton(
+                                                            onClick = {
+                                                                viewModel.stageGitFile(context, file) { _, msg ->
+                                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                                }
+                                                            },
+                                                            modifier = Modifier.size(28.dp)
+                                                        ) {
+                                                            Icon(Icons.Default.Add, contentDescription = "Stage file", tint = AntigravityGreen, modifier = Modifier.size(16.dp))
+                                                        }
+                                                    }
+                                                    IconButton(
+                                                        onClick = { fileToDiscard = file },
+                                                        modifier = Modifier.size(28.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.Undo, contentDescription = "Discard changes", tint = AntigravityRed, modifier = Modifier.size(15.dp))
+                                                    }
+                                                    Icon(
+                                                        imageVector = if (itemExpanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
                                             }
 
                                             AnimatedVisibility(visible = itemExpanded) {
@@ -1423,7 +1534,7 @@ fun AgentDetailsPanelContent(
                                                     color = MaterialTheme.colorScheme.surfaceVariant,
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .padding(start = 28.dp, bottom = 8.dp, top = 2.dp)
+                                                        .padding(start = 18.dp, bottom = 8.dp, top = 2.dp)
                                                 ) {
                                                     if (loadingDiffs.contains(fullRelPath)) {
                                                         Box(
@@ -1436,21 +1547,76 @@ fun AgentDetailsPanelContent(
                                                         }
                                                     } else {
                                                         val content = fileDiffCache[fullRelPath] ?: ""
+                                                        val parsedLines = remember(content) {
+                                                            GitStatusDelegate.parseUnifiedDiffLineNumbers(content).take(80)
+                                                        }
                                                         Column(modifier = Modifier.padding(10.dp)) {
-                                                            content.lines().take(60).forEach { line ->
+                                                            Text(
+                                                                text = "Tap any diff line to add a review comment",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                                modifier = Modifier.padding(bottom = 4.dp)
+                                                            )
+                                                            parsedLines.forEach { dLine ->
                                                                 val color = when {
-                                                                    line.startsWith("+") && !line.startsWith("+++") -> AntigravityGreen
-                                                                    line.startsWith("-") && !line.startsWith("---") -> AntigravityRed
-                                                                    line.startsWith("@@") -> AntigravityBlue
+                                                                    dLine.isAdded -> AntigravityGreen
+                                                                    dLine.isRemoved -> AntigravityRed
+                                                                    dLine.isHunkHeader -> AntigravityBlue
                                                                     else -> SemanticColors.TextSubtle
                                                                 }
-                                                                Text(
-                                                                    text = line,
-                                                                    fontFamily = FontFamily.Monospace,
-                                                                    fontSize = 11.sp,
-                                                                    color = color,
-                                                                    lineHeight = 15.sp
-                                                                )
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    modifier = Modifier
+                                                                        .fillMaxWidth()
+                                                                        .clip(RoundedCornerShape(3.dp))
+                                                                        .clickable(enabled = !dLine.isHunkHeader) {
+                                                                            diffCommentTarget = Pair(fullRelPath, dLine)
+                                                                            diffCommentText = ""
+                                                                        }
+                                                                        .padding(vertical = 1.dp)
+                                                                ) {
+                                                                    Text(
+                                                                        text = dLine.newLineNumber?.toString()?.padStart(3) ?: "   ",
+                                                                        fontFamily = FontFamily.Monospace,
+                                                                        fontSize = 10.sp,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                                                        modifier = Modifier.width(26.dp)
+                                                                    )
+                                                                    Text(
+                                                                        text = dLine.text,
+                                                                        fontFamily = FontFamily.Monospace,
+                                                                        fontSize = 11.sp,
+                                                                        color = color,
+                                                                        lineHeight = 15.sp
+                                                                    )
+                                                                }
+                                                                val lineComments = if (dLine.newLineNumber != null) {
+                                                                    fileComments.filter { it.lineNumber == dLine.newLineNumber }
+                                                                } else emptyList()
+                                                                lineComments.forEach { c ->
+                                                                    Surface(
+                                                                        shape = RoundedCornerShape(6.dp),
+                                                                        color = AntigravityBlue.copy(alpha = 0.14f),
+                                                                        modifier = Modifier
+                                                                            .fillMaxWidth()
+                                                                            .padding(start = 26.dp, top = 2.dp, bottom = 3.dp)
+                                                                    ) {
+                                                                        Row(
+                                                                            verticalAlignment = Alignment.CenterVertically,
+                                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                                        ) {
+                                                                            Icon(Icons.Default.AddComment, contentDescription = null, tint = AntigravityBlue, modifier = Modifier.size(12.dp))
+                                                                            Spacer(modifier = Modifier.width(6.dp))
+                                                                            Text(c.text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                                                            IconButton(
+                                                                                onClick = { viewModel.removeArtifactComment(fullRelPath, c.id) },
+                                                                                modifier = Modifier.size(20.dp)
+                                                                            ) {
+                                                                                Icon(Icons.Default.Clear, contentDescription = "Remove comment", modifier = Modifier.size(12.dp))
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -1462,12 +1628,91 @@ fun AgentDetailsPanelContent(
                             }
                         }
                     }
+
+                    if (fileToDiscard != null) {
+                        val discardTarget = fileToDiscard!!
+                        AlertDialog(
+                            onDismissRequest = { fileToDiscard = null },
+                            shape = RoundedCornerShape(14.dp),
+                            title = { Text("Discard Changes?", fontWeight = FontWeight.Bold) },
+                            text = { Text("Discard all local edits to ${discardTarget.fullRelativePath}? This cannot be undone.") },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        viewModel.discardGitFile(context, discardTarget) { _, msg ->
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }
+                                        fileToDiscard = null
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = AntigravityRed)
+                                ) {
+                                    Text("Discard", color = Color.White)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { fileToDiscard = null }) { Text("Cancel") }
+                            }
+                        )
+                    }
+
+                    if (diffCommentTarget != null) {
+                        val (relFilePath, dLine) = diffCommentTarget!!
+                        AlertDialog(
+                            onDismissRequest = { diffCommentTarget = null },
+                            shape = RoundedCornerShape(14.dp),
+                            title = {
+                                Text(
+                                    text = "Comment on $relFilePath${dLine.newLineNumber?.let { ":#L$it" } ?: ""}",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                            },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = dLine.text.trim().take(120),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    OutlinedTextField(
+                                        value = diffCommentText,
+                                        onValueChange = { diffCommentText = it },
+                                        label = { Text("Review comment for agent") },
+                                        minLines = 2,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        if (diffCommentText.isNotBlank()) {
+                                            viewModel.addArtifactComment(relFilePath, dLine.newLineNumber, diffCommentText)
+                                        }
+                                        diffCommentTarget = null
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue)
+                                ) {
+                                    Text("Add Comment", color = Color.White)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { diffCommentTarget = null }) { Text("Cancel") }
+                            }
+                        )
+                    }
                 }
 
                 2 -> {
 
                     val projName = workspacePath?.let { File(it).name }.orEmpty()
                     val currentSession = TerminalSessionManager.currentSessionName.value
+                    val totalDiffComments = remember(artifactComments) { artifactComments.values.sumOf { it.size } }
+                    var fileToDiscard by remember { mutableStateOf<ChangedFileItem?>(null) }
+                    var diffCommentTarget by remember { mutableStateOf<Pair<String, ParsedDiffLine>?>(null) }
+                    var diffCommentText by remember { mutableStateOf("") }
+
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1739,6 +1984,9 @@ fun AgentDetailsPanelContent(
                                 },
                                 onBack = {
                                     viewModel.setEditorTabDiffView(currentTab.id, false)
+                                },
+                                onAddLineComment = { lineNo, _, text ->
+                                    viewModel.addArtifactComment(currentTab.file.absolutePath, lineNo, text)
                                 }
                             )
                         } else {
@@ -1936,6 +2184,8 @@ fun AgentDetailsPanelContent(
 
     if (showGitCommitDialog) {
         var commitMsg by remember { mutableStateOf("") }
+        var isGeneratingCommit by remember { mutableStateOf(false) }
+        val stagedCount = filesChanged.count { it.isStaged }
         AlertDialog(
             onDismissRequest = { showGitCommitDialog = false },
             shape = RoundedCornerShape(16.dp),
@@ -1944,21 +2194,51 @@ fun AgentDetailsPanelContent(
                 Text("Commit Changes", fontWeight = FontWeight.Bold)
             },
             text = {
-                OutlinedTextField(
-                    value = commitMsg,
-                    onValueChange = { commitMsg = it },
-                    label = { Text("Commit message") },
-                    minLines = 2,
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (stagedCount > 0) "Committing $stagedCount staged file(s)." else "No staged files — will stage and commit all ${filesChanged.size} changed file(s).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = commitMsg,
+                        onValueChange = { commitMsg = it },
+                        label = { Text("Commit message") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            if (!isGeneratingCommit) {
+                                scope.launch {
+                                    isGeneratingCommit = true
+                                    commitMsg = viewModel.generateGitCommitMessage(context)
+                                    isGeneratingCommit = false
+                                }
+                            }
+                        },
+                        enabled = !isGeneratingCommit,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isGeneratingCommit) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Generating commit message...", fontSize = 12.sp)
+                        } else {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp), tint = AntigravityBlue)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Generate AI Commit Message", fontSize = 12.sp)
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         if (commitMsg.isNotBlank()) {
-                            val escaped = commitMsg.trim().replace("'", "'\\''")
-                            viewModel.runGitBranchAction(context, "git add -A && git commit -m '$escaped'") { _, msg ->
+                            viewModel.commitGitChanges(context, commitMsg) { _, msg ->
                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             }
                             showGitCommitDialog = false

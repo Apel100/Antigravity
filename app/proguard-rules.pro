@@ -23,3 +23,6 @@
 -dontwarn coil.**
 
 -keep class id.vern.antigravity.BuildConfig { *; }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}

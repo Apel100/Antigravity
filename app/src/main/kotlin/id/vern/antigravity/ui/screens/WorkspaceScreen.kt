@@ -630,6 +630,9 @@ fun WorkspaceScreen(
                                             },
                                             onBack = {
                                                 viewModel.setEditorTabDiffView(activeTab.id, false)
+                                            },
+                                            onAddLineComment = { lineNo, _, text ->
+                                                viewModel.addArtifactComment(activeTab.file.absolutePath, lineNo, text)
                                             }
                                         )
                                     } else {

@@ -184,56 +184,89 @@ class SystemGatewayServer(
             "browser/navigate" -> return safeBrowserCall {
                 val url = json.optString("url")
                 val timeoutMs = json.optLong("timeoutMs", 20_000L).coerceIn(2_000L, 60_000L)
-                val allowlist = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
-                    .getString(AntigravityViewModel.KEY_BROWSER_ALLOWLIST, "")
-                    .orEmpty()
-                WebViewBrowserManager.navigate(context, url, timeoutMs, allowlist)
+                val tabId = json.optString("tabId").ifBlank { null }
+                val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
+                val allowlist = prefs.getString(AntigravityViewModel.KEY_BROWSER_ALLOWLIST, "").orEmpty()
+                val internetPolicy = resolveEffectiveInternetPolicy(prefs)
+                WebViewBrowserManager.navigate(context, url, timeoutMs, allowlist, internetPolicy, tabId)
             }
             "browser/content" -> return safeBrowserCall {
                 val includeHtml = json.optBoolean("includeHtml", false)
                 val maxChars = json.optInt("maxChars", 25_000).coerceIn(500, 120_000)
-                WebViewBrowserManager.getContent(context, includeHtml, maxChars)
+                val tabId = json.optString("tabId").ifBlank { null }
+                WebViewBrowserManager.getContent(context, includeHtml, maxChars, tabId)
             }
             "browser/click" -> return safeBrowserCall {
-                WebViewBrowserManager.click(context, json.optString("selector"))
+                val tabId = json.optString("tabId").ifBlank { null }
+                WebViewBrowserManager.click(context, json.optString("selector"), tabId)
             }
             "browser/type" -> return safeBrowserCall {
+                val tabId = json.optString("tabId").ifBlank { null }
                 WebViewBrowserManager.type(
                     context = context,
                     selector = json.optString("selector"),
                     text = json.optString("text"),
-                    submit = json.optBoolean("submit", false)
+                    submit = json.optBoolean("submit", false),
+                    tabId = tabId
                 )
             }
             "browser/scroll" -> return safeBrowserCall {
+                val tabId = json.optString("tabId").ifBlank { null }
                 WebViewBrowserManager.scroll(
                     context = context,
                     deltaY = json.optInt("deltaY", 600),
                     toTop = json.optBoolean("toTop", false),
-                    toBottom = json.optBoolean("toBottom", false)
+                    toBottom = json.optBoolean("toBottom", false),
+                    tabId = tabId
                 )
             }
             "browser/eval" -> return safeBrowserCall {
+                val tabId = json.optString("tabId").ifBlank { null }
                 val policy = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
                     .getString(AntigravityViewModel.KEY_BROWSER_JS_POLICY, "Request Review")
                     ?: "Request Review"
-                WebViewBrowserManager.evalJs(context, json.optString("script"), policy)
+                WebViewBrowserManager.evalJs(context, json.optString("script"), policy, tabId)
             }
             "browser/screenshot" -> return safeBrowserCall {
                 val path = json.optString("path").ifBlank { null }
-                WebViewBrowserManager.screenshot(context, path)
+                val tabId = json.optString("tabId").ifBlank { null }
+                WebViewBrowserManager.screenshot(context, path, tabId)
             }
             "browser/back" -> return safeBrowserCall {
-                WebViewBrowserManager.back(context)
+                WebViewBrowserManager.back(context, json.optString("tabId").ifBlank { null })
             }
             "browser/forward" -> return safeBrowserCall {
-                WebViewBrowserManager.forward(context)
+                WebViewBrowserManager.forward(context, json.optString("tabId").ifBlank { null })
             }
             "browser/reload" -> return safeBrowserCall {
-                WebViewBrowserManager.reload(context)
+                WebViewBrowserManager.reload(context, json.optString("tabId").ifBlank { null })
             }
             "browser/status" -> return safeBrowserCall {
-                WebViewBrowserManager.status(context)
+                WebViewBrowserManager.status(context, json.optString("tabId").ifBlank { null })
+            }
+            "browser/tabs" -> return safeBrowserCall {
+                WebViewBrowserManager.listTabs()
+            }
+            "browser/tab/new" -> return safeBrowserCall {
+                val url = json.optString("url").ifBlank { null }
+                val makeActive = json.optBoolean("active", true)
+                WebViewBrowserManager.createTab(context, url, makeActive)
+            }
+            "browser/tab/switch" -> return safeBrowserCall {
+                WebViewBrowserManager.switchTab(context, json.optString("tabId"))
+            }
+            "browser/tab/close" -> return safeBrowserCall {
+                WebViewBrowserManager.closeTab(context, json.optString("tabId"))
+            }
+            "browser/console" -> return safeBrowserCall {
+                val tabId = json.optString("tabId").ifBlank { null }
+                val clear = json.optBoolean("clear", false)
+                WebViewBrowserManager.getConsoleLogs(context, tabId, clear)
+            }
+            "browser/network" -> return safeBrowserCall {
+                val tabId = json.optString("tabId").ifBlank { null }
+                val clear = json.optBoolean("clear", false)
+                WebViewBrowserManager.getNetworkLogs(context, tabId, clear)
             }
             else -> {
                 result.put("status", "running")
@@ -241,6 +274,22 @@ class SystemGatewayServer(
             }
         }
         return result
+    }
+
+    private fun resolveEffectiveInternetPolicy(prefs: android.content.SharedPreferences): String {
+        return try {
+            val wsPath = prefs.getString(AntigravityViewModel.KEY_WORKSPACE_PATH, "") ?: ""
+            val rawOverrides = prefs.getString(AntigravityViewModel.KEY_PROJECT_OVERRIDES, "{}") ?: "{}"
+            if (wsPath.isNotBlank()) {
+                val root = JSONObject(rawOverrides)
+                val ov = root.optJSONObject(wsPath)
+                val net = ov?.optString("internetAccess", "").orEmpty().trim()
+                if (net.isNotEmpty()) return net
+            }
+            "Allow"
+        } catch (_: Exception) {
+            "Allow"
+        }
     }
 
     private inline fun safeBrowserCall(block: () -> JSONObject): JSONObject {

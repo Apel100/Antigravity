@@ -3,6 +3,8 @@ package id.vern.antigravity.ui.components
 import id.vern.antigravity.ui.theme.SemanticColors
 
 import id.vern.antigravity.util.ExternalFileOpener
+import id.vern.antigravity.util.MermaidSvgRenderer
+import id.vern.antigravity.util.NotebookCellRunner
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -39,8 +41,11 @@ import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Difference
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -55,9 +60,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import id.vern.antigravity.service.LspClientService
+import id.vern.antigravity.service.LspCompletionItem
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,11 +82,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -87,12 +100,17 @@ import androidx.compose.ui.viewinterop.AndroidView
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
@@ -145,12 +163,44 @@ fun CodeEditor(
     onSubmitReview: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var textContent by remember(tab.id) { mutableStateOf(tab.content) }
-    var history by remember(tab.id) { mutableStateOf(listOf(tab.content)) }
+    var textFieldValue by remember(tab.id) { mutableStateOf(TextFieldValue(tab.content)) }
+    val textContent = textFieldValue.text
+    var history by remember(tab.id) { mutableStateOf(listOf(TextFieldValue(tab.content))) }
     var historyIndex by remember(tab.id) { mutableStateOf(0) }
     var showCommentDialog by remember { mutableStateOf(false) }
+    var showFindBar by remember(tab.id) { mutableStateOf(false) }
+    var findQuery by remember(tab.id) { mutableStateOf("") }
+    var replaceQuery by remember(tab.id) { mutableStateOf("") }
+    var goToLineInput by remember(tab.id) { mutableStateOf("") }
+    var activeMatchIdx by remember(tab.id) { mutableStateOf(0) }
+    var isRunningNotebook by remember(tab.id) { mutableStateOf(false) }
+    var lspCompletions by remember(tab.id) { mutableStateOf<List<LspCompletionItem>>(emptyList()) }
+    val diagnosticsMap by LspClientService.diagnosticsByUri.collectAsStateWithLifecycle()
+    val fileDiagnostics = diagnosticsMap[tab.file.toURI().toString()].orEmpty()
+    val scope = rememberCoroutineScope()
+
+    fun updateEditorValue(newValue: TextFieldValue) {
+        val textChanged = newValue.text != textFieldValue.text
+        textFieldValue = newValue
+        if (textChanged && (history.isEmpty() || history.last().text != newValue.text)) {
+            history = history.take(historyIndex + 1) + newValue
+            historyIndex = history.size - 1
+        }
+    }
 
     val ext = tab.file.extension.lowercase()
+    if (ext == "pdf") {
+        PdfViewer(
+            file = tab.file,
+            onCloseTab = onCloseTab,
+            comments = comments,
+            onAddComment = onAddComment,
+            onRemoveComment = onRemoveComment,
+            onSubmitReview = onSubmitReview,
+            modifier = modifier
+        )
+        return
+    }
     val isMarkdown = ext in listOf("md", "markdown")
     val isNotebook = ext == "ipynb"
     val isHtml = ext in listOf("html", "htm")
@@ -160,6 +210,13 @@ fun CodeEditor(
 
     var isPreviewMode by remember(tab.id) { mutableStateOf(isPreviewable) }
     val context = LocalContext.current
+
+    LaunchedEffect(tab.id, textContent, isPreviewMode) {
+        if (!isPreviewMode && !isImage && !isSvg) {
+            delay(500L)
+            LspClientService.syncDocument(context, tab.file, textContent, tab.file.parentFile)
+        }
+    }
     val isDark = isSystemInDarkTheme()
     val markedJs = remember {
         try {
@@ -278,6 +335,55 @@ fun CodeEditor(
                         }
                     }
 
+                    if (isNotebook && isPreviewMode) {
+                        Button(
+                            onClick = {
+                                if (!isRunningNotebook) {
+                                    isRunningNotebook = true
+                                    scope.launch {
+                                        val (updatedJson, err) = NotebookCellRunner.runAllCells(
+                                            context = context,
+                                            notebookJson = textContent,
+                                            workingDir = tab.file.parentFile
+                                        )
+                                        isRunningNotebook = false
+                                        if (err != null) {
+                                            Toast.makeText(context, err.take(120), Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            updateEditorValue(TextFieldValue(updatedJson))
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = !isRunningNotebook,
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (isRunningNotebook) "Running..." else "Run All", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (!isPreviewMode) {
+                        IconButton(
+                            onClick = { showFindBar = !showFindBar },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Find and replace",
+                                modifier = Modifier.size(18.dp),
+                                tint = if (showFindBar) AntigravityBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
                     if (!isPreviewMode && tab.originalContent.isNotBlank() && tab.originalContent != textContent) {
                         IconButton(
                             onClick = onToggleDiff,
@@ -297,7 +403,7 @@ fun CodeEditor(
                             onClick = {
                                 if (historyIndex > 0) {
                                     historyIndex--
-                                    textContent = history[historyIndex]
+                                    textFieldValue = history[historyIndex]
                                 }
                             },
                             enabled = historyIndex > 0,
@@ -314,7 +420,7 @@ fun CodeEditor(
                             onClick = {
                                 if (historyIndex < history.size - 1) {
                                     historyIndex++
-                                    textContent = history[historyIndex]
+                                    textFieldValue = history[historyIndex]
                                 }
                             },
                             enabled = historyIndex < history.size - 1,
@@ -495,6 +601,7 @@ fun CodeEditor(
                                             <script>
                                             $markedJs
                                             </script>
+                                            ${MermaidSvgRenderer.inlineScriptTag(isDark)}
                                             </head>
                                             <body>
                                             <div id="content"></div>
@@ -510,7 +617,7 @@ fun CodeEditor(
                                                   box.style.margin = '12px 0';
                                                   box.style.overflow = 'hidden';
                                                   const hdr = document.createElement('div');
-                                                  hdr.innerText = 'Mermaid Diagram';
+                                                  hdr.innerText = 'Mermaid Diagram (Offline SVG)';
                                                   hdr.style.fontSize = '11px';
                                                   hdr.style.fontWeight = '600';
                                                   hdr.style.padding = '5px 10px';
@@ -519,7 +626,13 @@ fun CodeEditor(
                                                   const body = document.createElement('div');
                                                   body.className = 'mermaid';
                                                   body.style.padding = '10px';
-                                                  body.textContent = codeEl.textContent;
+                                                  var mermaidSrc = codeEl.textContent || '';
+                                                  if (!(window.__renderMermaidOffline && window.__renderMermaidOffline(mermaidSrc, body))) {
+                                                    body.style.whiteSpace = 'pre-wrap';
+                                                    body.style.fontFamily = 'ui-monospace, monospace';
+                                                    body.style.fontSize = '12px';
+                                                    body.textContent = mermaidSrc;
+                                                  }
                                                   box.appendChild(hdr);
                                                   box.appendChild(body);
                                                   pre.replaceWith(box);
@@ -540,6 +653,7 @@ fun CodeEditor(
                         }
                     }
                     isNotebook -> {
+                        val mainHandler = remember { Handler(Looper.getMainLooper()) }
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -554,6 +668,30 @@ fun CodeEditor(
                                         settings.loadWithOverviewMode = true
                                         settings.builtInZoomControls = false
                                         settings.displayZoomControls = false
+                                        addJavascriptInterface(object {
+                                            @JavascriptInterface
+                                            fun runCell(cellIdx: Int) {
+                                                mainHandler.post {
+                                                    if (!isRunningNotebook) {
+                                                        isRunningNotebook = true
+                                                        scope.launch {
+                                                            val (updatedJson, err) = NotebookCellRunner.runCell(
+                                                                context = context,
+                                                                notebookJson = textContent,
+                                                                cellIndex = cellIdx,
+                                                                workingDir = tab.file.parentFile
+                                                            )
+                                                            isRunningNotebook = false
+                                                            if (err != null) {
+                                                                Toast.makeText(context, err.take(120), Toast.LENGTH_SHORT).show()
+                                                            } else {
+                                                                updateEditorValue(TextFieldValue(updatedJson))
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }, "NbBridge")
                                         webViewClient = WebViewClient()
                                     }
                                 },
@@ -650,9 +788,137 @@ fun CodeEditor(
                     }
                 }
             } else {
-                Row(
+                Column(modifier = Modifier.fillMaxSize()) {
+                    AnimatedVisibility(visible = showFindBar) {
+                        val matchOffsets = remember(textContent, findQuery) {
+                            if (findQuery.isEmpty()) emptyList()
+                            else Regex(Regex.escape(findQuery), RegexOption.IGNORE_CASE)
+                                .findAll(textContent).map { it.range }.toList()
+                        }
+                        Surface(
+                            color = SemanticColors.CodeSurface,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = findQuery,
+                                        onValueChange = { findQuery = it; activeMatchIdx = 0 },
+                                        placeholder = { Text("Find...", fontSize = 11.sp) },
+                                        singleLine = true,
+                                        textStyle = TextStyle(fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+                                        modifier = Modifier.weight(1.2f)
+                                    )
+                                    Text(
+                                        text = if (findQuery.isEmpty()) "0" else if (matchOffsets.isEmpty()) "0/0" else "${(activeMatchIdx % matchOffsets.size) + 1}/${matchOffsets.size}",
+                                        fontSize = 10.5.sp,
+                                        color = SemanticColors.TextSubtle
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            if (matchOffsets.isNotEmpty()) {
+                                                val prev = (activeMatchIdx - 1 + matchOffsets.size) % matchOffsets.size
+                                                activeMatchIdx = prev
+                                                val rng = matchOffsets[prev]
+                                                textFieldValue = textFieldValue.copy(selection = TextRange(rng.first, rng.last + 1))
+                                                val lineIdx = textContent.substring(0, rng.first).count { it == '\n' }
+                                                scope.launch { vScroll.animateScrollTo((lineIdx * 48).coerceAtLeast(0)) }
+                                            }
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Previous", modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (matchOffsets.isNotEmpty()) {
+                                                val next = (activeMatchIdx + 1) % matchOffsets.size
+                                                activeMatchIdx = next
+                                                val rng = matchOffsets[next]
+                                                textFieldValue = textFieldValue.copy(selection = TextRange(rng.first, rng.last + 1))
+                                                val lineIdx = textContent.substring(0, rng.first).count { it == '\n' }
+                                                scope.launch { vScroll.animateScrollTo((lineIdx * 48).coerceAtLeast(0)) }
+                                            }
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Next", modifier = Modifier.size(16.dp))
+                                    }
+                                    OutlinedTextField(
+                                        value = goToLineInput,
+                                        onValueChange = { goToLineInput = it.filter { ch -> ch.isDigit() } },
+                                        placeholder = { Text("Line#", fontSize = 11.sp) },
+                                        singleLine = true,
+                                        textStyle = TextStyle(fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+                                        modifier = Modifier.width(66.dp)
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            val targetLine = (goToLineInput.toIntOrNull() ?: 1).coerceIn(1, lineCount)
+                                            var offset = 0
+                                            for (i in 0 until (targetLine - 1)) {
+                                                offset += lines[i].length + 1
+                                            }
+                                            textFieldValue = textFieldValue.copy(selection = TextRange(offset.coerceIn(0, textContent.length)))
+                                            scope.launch { vScroll.animateScrollTo(((targetLine - 1) * 48).coerceAtLeast(0)) }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(32.dp)
+                                    ) {
+                                        Text("Go", fontSize = 11.sp)
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = replaceQuery,
+                                        onValueChange = { replaceQuery = it },
+                                        placeholder = { Text("Replace with...", fontSize = 11.sp) },
+                                        singleLine = true,
+                                        textStyle = TextStyle(fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            if (findQuery.isNotEmpty() && matchOffsets.isNotEmpty()) {
+                                                val idx = activeMatchIdx % matchOffsets.size
+                                                val rng = matchOffsets[idx]
+                                                val nextText = textContent.replaceRange(rng.first, rng.last + 1, replaceQuery)
+                                                updateEditorValue(TextFieldValue(nextText, TextRange(rng.first + replaceQuery.length)))
+                                            }
+                                        },
+                                        enabled = findQuery.isNotEmpty() && matchOffsets.isNotEmpty()
+                                    ) {
+                                        Text("Replace", fontSize = 11.sp)
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            if (findQuery.isNotEmpty()) {
+                                                val nextText = textContent.replace(findQuery, replaceQuery, ignoreCase = true)
+                                                updateEditorValue(TextFieldValue(nextText))
+                                            }
+                                        },
+                                        enabled = findQuery.isNotEmpty()
+                                    ) {
+                                        Text("All", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .weight(1f)
+                        .fillMaxWidth()
                         .background(SemanticColors.CodeBg)
                 ) {
                     Column(
@@ -686,14 +952,8 @@ fun CodeEditor(
                             .padding(vertical = 8.dp)
                     ) {
                         BasicTextField(
-                            value = textContent,
-                            onValueChange = { newText ->
-                                textContent = newText
-                                if (history.isEmpty() || history.last() != newText) {
-                                    history = history.take(historyIndex + 1) + newText
-                                    historyIndex = history.size - 1
-                                }
-                            },
+                            value = textFieldValue,
+                            onValueChange = { newVal -> updateEditorValue(newVal) },
                             textStyle = TextStyle(
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 12.sp,
@@ -704,6 +964,92 @@ fun CodeEditor(
                             cursorBrush = SolidColor(AntigravityBlue),
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                }
+                }
+            }
+        }
+
+        if (!isPreviewMode && fileDiagnostics.isNotEmpty()) {
+            Surface(
+                color = Color(0xFF2B181C),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val errors = fileDiagnostics.count { it.severity == 1 }
+                    val warnings = fileDiagnostics.count { it.severity > 1 }
+                    Text(
+                        text = "LSP: ${errors}E ${warnings}W",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (errors > 0) Color(0xFFFFA198) else AntigravityAmber
+                    )
+                    fileDiagnostics.take(5).forEach { diag ->
+                        Text(
+                            text = "L${diag.line}: ${diag.message.take(70)}",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = SemanticColors.TextGithubLight,
+                            modifier = Modifier
+                                .clickable {
+                                    val lineStartOffsets = buildList {
+                                        add(0)
+                                        textContent.forEachIndexed { idx, ch ->
+                                            if (ch == '\n') add(idx + 1)
+                                        }
+                                    }
+                                    val targetOffset = lineStartOffsets.getOrElse((diag.line - 1).coerceAtLeast(0)) { 0 }
+                                    textFieldValue = textFieldValue.copy(selection = TextRange(targetOffset))
+                                }
+                                .padding(horizontal = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!isPreviewMode && lspCompletions.isNotEmpty()) {
+            Surface(
+                color = Color(0xFF161B22),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    lspCompletions.forEach { item ->
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = AntigravityBlue.copy(alpha = 0.22f),
+                            modifier = Modifier.clickable {
+                                val cur = textFieldValue
+                                val start = cur.selection.min.coerceIn(0, cur.text.length)
+                                val end = cur.selection.max.coerceIn(start, cur.text.length)
+                                val newText = cur.text.replaceRange(start, end, item.insertText)
+                                val nextCursor = start + item.insertText.length
+                                updateEditorValue(TextFieldValue(newText, TextRange(nextCursor)))
+                                lspCompletions = emptyList()
+                            }
+                        ) {
+                            Text(
+                                text = item.label,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = Color(0xFFE6EDF3),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -725,6 +1071,34 @@ fun CodeEditor(
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = AntigravityBlue.copy(alpha = 0.25f),
+                        modifier = Modifier.clickable {
+                            scope.launch {
+                                val res = LspClientService.requestCompletions(
+                                    context = context,
+                                    file = tab.file,
+                                    text = textContent,
+                                    cursorOffset = textFieldValue.selection.start,
+                                    workspaceRoot = tab.file.parentFile
+                                )
+                                lspCompletions = res
+                                if (res.isEmpty()) {
+                                    Toast.makeText(context, "No LSP completions (install e.g. pyright / tsserver)", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    ) {
+                        Text(
+                            text = "LSP",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AntigravityBlue,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    }
                     val symbols = listOf("Tab", "{", "}", "(", ")", "[", "]", "\"", "'", ":", ";", "=", "->", ".", "$")
                     symbols.forEach { sym ->
                         Surface(
@@ -732,7 +1106,12 @@ fun CodeEditor(
                             color = Color(0xFF21262D),
                             modifier = Modifier.clickable {
                                 val insertion = if (sym == "Tab") "    " else sym
-                                textContent += insertion
+                                val cur = textFieldValue
+                                val start = cur.selection.min.coerceIn(0, cur.text.length)
+                                val end = cur.selection.max.coerceIn(start, cur.text.length)
+                                val newText = cur.text.replaceRange(start, end, insertion)
+                                val nextCursor = start + insertion.length
+                                updateEditorValue(TextFieldValue(newText, TextRange(nextCursor)))
                             }
                         ) {
                             Text(
@@ -1084,6 +1463,33 @@ private fun buildNotebookPreviewHtml(notebookJson: String, isDark: Boolean, mark
               const raw = map[el.getAttribute('data-md-index')] || '';
               el.innerHTML = (typeof marked !== 'undefined' && marked.parse) ? marked.parse(raw) : raw;
             });
+            if (window.NbBridge && window.NbBridge.runCell) {
+              var allMetas = document.querySelectorAll('.code-cell .cell-meta');
+              allMetas.forEach(function(metaEl, codeOrdinal) {
+                metaEl.style.display = 'flex';
+                metaEl.style.justifyContent = 'space-between';
+                metaEl.style.alignItems = 'center';
+                var parentCell = metaEl.closest('.code-cell');
+                var allCells = Array.prototype.slice.call(document.querySelectorAll('.cell'));
+                var realIdx = allCells.indexOf(parentCell);
+                var btn = document.createElement('button');
+                btn.innerText = 'Run';
+                btn.style.background = '#2979FF';
+                btn.style.color = '#fff';
+                btn.style.border = 'none';
+                btn.style.borderRadius = '4px';
+                btn.style.padding = '2px 8px';
+                btn.style.fontSize = '10px';
+                btn.style.fontWeight = '700';
+                btn.style.cursor = 'pointer';
+                btn.onclick = function() {
+                  btn.innerText = 'Running...';
+                  btn.disabled = true;
+                  window.NbBridge.runCell(realIdx >= 0 ? realIdx : codeOrdinal);
+                };
+                metaEl.appendChild(btn);
+              });
+            }
           })();
         </script>
         </body>

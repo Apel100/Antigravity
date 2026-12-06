@@ -306,15 +306,27 @@ fun MarkdownText(
                         }
 
                         is MarkdownElement.CodeBlock -> {
-                            CodeBlockCard(
-                                language = element.language,
-                                code = element.code,
-                                onCopy = {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("Code", element.code))
-                                    Toast.makeText(context, context.getString(R.string.markdown_code_copied), Toast.LENGTH_SHORT).show()
-                                }
-                            )
+                            if (isGenerativeUiLanguage(element.language)) {
+                                GenerativeHtmlCard(
+                                    language = element.language,
+                                    code = element.code,
+                                    onCopy = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        clipboard.setPrimaryClip(ClipData.newPlainText("Code", element.code))
+                                        Toast.makeText(context, context.getString(R.string.markdown_code_copied), Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                            } else {
+                                CodeBlockCard(
+                                    language = element.language,
+                                    code = element.code,
+                                    onCopy = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        clipboard.setPrimaryClip(ClipData.newPlainText("Code", element.code))
+                                        Toast.makeText(context, context.getString(R.string.markdown_code_copied), Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                            }
                         }
 
                         is MarkdownElement.ListItem -> {

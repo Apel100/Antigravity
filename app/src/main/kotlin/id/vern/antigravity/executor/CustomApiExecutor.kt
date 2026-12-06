@@ -3,15 +3,22 @@ package id.vern.antigravity.executor
 import android.content.Context
 import android.os.Environment
 import android.util.Base64
+import id.vern.antigravity.browser.WebViewBrowserManager
 import id.vern.antigravity.data.AcpPermissionOption
 import id.vern.antigravity.data.AgentExecutionStep
 import id.vern.antigravity.data.AgentStepKind
 import id.vern.antigravity.data.AttachedFile
 import id.vern.antigravity.data.ChatMessage
+import id.vern.antigravity.data.InteractiveQuestionItem
 import id.vern.antigravity.data.MessageRole
 import id.vern.antigravity.data.MessageStatus
 import id.vern.antigravity.data.PendingPermissionPrompt
+import id.vern.antigravity.data.PendingQuestionPrompt
+import id.vern.antigravity.data.QuestionOptionItem
+import id.vern.antigravity.data.RunningSubagent
 import id.vern.antigravity.service.CustomApiModelsService
+import id.vern.antigravity.service.ParsedTokenUsage
+import id.vern.antigravity.service.TokenUsageTracker
 import id.vern.antigravity.util.PermissionHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,12 +47,23 @@ data class CustomApiExecutionResult(
 
 object CustomApiExecutor {
 
-    private const val MAX_TOOL_ROUNDS = 24
+    private const val DEFAULT_MAX_TOOL_ROUNDS = 40
     private const val MAX_READ_CHARS = 32_000
     private const val MAX_READ_LINES = 350
     private const val MAX_CMD_OUTPUT_CHARS = 16_000
     private const val COMMAND_TIMEOUT_MS = 120_000L
-    private const val MAX_IMAGE_BYTES = 4L * 1024L * 1024L
+    private const val MAX_IMAGE_BYTES = 8L * 1024L * 1024L
+    private const val MAX_WEB_FETCH_CHARS = 28_000
+    private const val MAX_HISTORY_CHARS_BEFORE_COMPACT = 95_000
+
+    private data class ToolPolicyState(
+        val nonWorkspaceFileAccess: String,
+        val internetAccess: String,
+        val internetAllowlistRaw: String,
+        var allowCommandsAlways: Boolean,
+        var allowNonWsAlways: Boolean,
+        var allowNetAlways: Boolean
+    )
 
     private data class ToolCallRequest(
         val id: String,
@@ -57,7 +75,8 @@ object CustomApiExecutor {
         val text: String,
         val thinking: String,
         val toolCalls: List<ToolCallRequest>,
-        val errorMessage: String? = null
+        val errorMessage: String? = null,
+        val usage: ParsedTokenUsage? = null
     )
 
     private class PendingOpenAiToolCall(
@@ -163,7 +182,15 @@ object CustomApiExecutor {
         workingDir: File?,
         securityPreset: String,
         projectMemoryContext: String? = null,
+        conversationId: String = "custom",
+        nonWorkspaceFileAccess: String = "",
+        internetAccess: String = "",
+        internetAllowlistRaw: String = "",
+        maxToolRounds: Int = DEFAULT_MAX_TOOL_ROUNDS,
+        recursionDepth: Int = 0,
         onPermissionRequest: suspend (PendingPermissionPrompt) -> String?,
+        onQuestionRequest: (suspend (PendingQuestionPrompt) -> Map<Int, String>?)? = null,
+        onSubagentUpdate: ((RunningSubagent) -> Unit)? = null,
         onStepUpdate: (AgentExecutionStep) -> Unit,
         onThinkingDelta: (String) -> Unit,
         onTextDelta: (String) -> Unit,
@@ -195,15 +222,39 @@ object CustomApiExecutor {
             else -> homeDir
         }
 
+        val mcpTools = if (recursionDepth == 0) {
+            runCatching { McpClientManager.discoverEnabledTools(context, rootDir) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val mcpToolMap = mcpTools.associateBy { it.qualifiedName }
+        val roundsLimit = maxToolRounds.coerceIn(4, 64)
+        val allowWebFetch = !internetAccess.equals("Deny", ignoreCase = true)
+        val allowQuestion = onQuestionRequest != null
+        val allowSubagent = recursionDepth == 0
+
         val systemPrompt = buildSystemPrompt(
             rootDir = rootDir,
             extRoot = extRoot,
             hasStoragePermission = hasExtStorage,
-            projectMemoryContext = projectMemoryContext
+            projectMemoryContext = projectMemoryContext,
+            mcpTools = mcpTools,
+            allowWebFetch = allowWebFetch,
+            allowQuestion = allowQuestion,
+            allowSubagent = allowSubagent
         )
 
         val useAnthropic = protocol.equals(CustomApiModelsService.PROTOCOL_ANTHROPIC, ignoreCase = true)
-        var allowCommandsAlways = !securityPreset.equals("Request Review", ignoreCase = true)
+        val policyState = ToolPolicyState(
+            nonWorkspaceFileAccess = nonWorkspaceFileAccess,
+            internetAccess = internetAccess,
+            internetAllowlistRaw = internetAllowlistRaw,
+            allowCommandsAlways = !securityPreset.equals("Request Review", ignoreCase = true),
+            allowNonWsAlways = nonWorkspaceFileAccess.equals("Allow", ignoreCase = true) ||
+                securityPreset.equals("Turbo", ignoreCase = true),
+            allowNetAlways = internetAccess.equals("Allow", ignoreCase = true) ||
+                internetAccess.isBlank()
+        )
         val accumulatedText = StringBuilder()
         val accumulatedThinking = StringBuilder()
 
@@ -214,10 +265,16 @@ object CustomApiExecutor {
                 currentPrompt = prompt,
                 attachments = attachments
             )
-            val tools = buildOpenAiToolsSchema()
+            val tools = buildOpenAiToolsSchema(
+                mcpTools = mcpTools,
+                allowWebFetch = allowWebFetch,
+                allowQuestion = allowQuestion,
+                allowSubagent = allowSubagent
+            )
 
-            for (round in 1..MAX_TOOL_ROUNDS) {
+            for (round in 1..roundsLimit) {
                 if (!currentCoroutineContext().isActive) throw CancellationException()
+                compactMessagesIfNeeded(messages, preserveHeadCount = 2)
 
                 val outcome = streamOpenAiChatCompletion(
                     endpoint = CustomApiModelsService.resolveChatCompletionsUrl(baseUrl),
@@ -235,6 +292,9 @@ object CustomApiExecutor {
                     },
                     onDiagnosticLog = onDiagnosticLog
                 )
+                outcome.usage?.let {
+                    TokenUsageTracker.recordTurnUsage(context, conversationId, it, "custom-api:$cleanModel")
+                }
 
                 if (outcome.errorMessage != null) {
                     return@withContext CustomApiExecutionResult(
@@ -275,17 +335,27 @@ object CustomApiExecutor {
                 // Execute tool calls
                 for (tc in outcome.toolCalls) {
                     if (!currentCoroutineContext().isActive) throw CancellationException()
-                    val (resultText, allowAlwaysUpdate) = executeToolCall(
+                    val resultText = executeToolCall(
                         context = context,
                         toolCall = tc,
                         rootDir = rootDir,
                         extRoot = extRoot,
                         homeDir = homeDir,
-                        allowCommandsWithoutPrompt = allowCommandsAlways,
+                        policyState = policyState,
+                        mcpToolMap = mcpToolMap,
+                        baseUrl = baseUrl,
+                        apiKey = cleanKey,
+                        protocol = protocol,
+                        modelId = cleanModel,
+                        securityPreset = securityPreset,
+                        conversationId = conversationId,
+                        recursionDepth = recursionDepth,
                         onPermissionRequest = onPermissionRequest,
-                        onStepUpdate = onStepUpdate
+                        onQuestionRequest = onQuestionRequest,
+                        onSubagentUpdate = onSubagentUpdate,
+                        onStepUpdate = onStepUpdate,
+                        onDiagnosticLog = onDiagnosticLog
                     )
-                    if (allowAlwaysUpdate) allowCommandsAlways = true
                     messages.put(JSONObject().apply {
                         put("role", "tool")
                         put("tool_call_id", tc.id)
@@ -299,10 +369,16 @@ object CustomApiExecutor {
                 currentPrompt = prompt,
                 attachments = attachments
             )
-            val tools = buildAnthropicToolsSchema()
+            val tools = buildAnthropicToolsSchema(
+                mcpTools = mcpTools,
+                allowWebFetch = allowWebFetch,
+                allowQuestion = allowQuestion,
+                allowSubagent = allowSubagent
+            )
 
-            for (round in 1..MAX_TOOL_ROUNDS) {
+            for (round in 1..roundsLimit) {
                 if (!currentCoroutineContext().isActive) throw CancellationException()
+                compactMessagesIfNeeded(messages, preserveHeadCount = 1)
 
                 val outcome = streamAnthropicMessages(
                     endpoint = CustomApiModelsService.resolveAnthropicMessagesUrl(baseUrl),
@@ -321,6 +397,9 @@ object CustomApiExecutor {
                     },
                     onDiagnosticLog = onDiagnosticLog
                 )
+                outcome.usage?.let {
+                    TokenUsageTracker.recordTurnUsage(context, conversationId, it, "custom-api:$cleanModel")
+                }
 
                 if (outcome.errorMessage != null) {
                     return@withContext CustomApiExecutionResult(
@@ -367,17 +446,27 @@ object CustomApiExecutor {
                 val toolResultsContent = JSONArray()
                 for (tc in outcome.toolCalls) {
                     if (!currentCoroutineContext().isActive) throw CancellationException()
-                    val (resultText, allowAlwaysUpdate) = executeToolCall(
+                    val resultText = executeToolCall(
                         context = context,
                         toolCall = tc,
                         rootDir = rootDir,
                         extRoot = extRoot,
                         homeDir = homeDir,
-                        allowCommandsWithoutPrompt = allowCommandsAlways,
+                        policyState = policyState,
+                        mcpToolMap = mcpToolMap,
+                        baseUrl = baseUrl,
+                        apiKey = cleanKey,
+                        protocol = protocol,
+                        modelId = cleanModel,
+                        securityPreset = securityPreset,
+                        conversationId = conversationId,
+                        recursionDepth = recursionDepth,
                         onPermissionRequest = onPermissionRequest,
-                        onStepUpdate = onStepUpdate
+                        onQuestionRequest = onQuestionRequest,
+                        onSubagentUpdate = onSubagentUpdate,
+                        onStepUpdate = onStepUpdate,
+                        onDiagnosticLog = onDiagnosticLog
                     )
-                    if (allowAlwaysUpdate) allowCommandsAlways = true
                     toolResultsContent.put(JSONObject().apply {
                         put("type", "tool_result")
                         put("tool_use_id", tc.id)
@@ -394,7 +483,7 @@ object CustomApiExecutor {
         CustomApiExecutionResult(
             exitCode = 0,
             finalText = accumulatedText.toString().trim().ifBlank {
-                "Reached maximum tool-call rounds ($MAX_TOOL_ROUNDS). Send a follow-up message to continue."
+                "Reached maximum tool-call rounds ($roundsLimit). Send a follow-up message to continue."
             },
             finalThinking = accumulatedThinking.toString().trim().ifBlank { null }
         )
@@ -407,11 +496,7 @@ object CustomApiExecutor {
         modelId: String,
         userPrompt: String,
         assistantResponse: String
-    ): String? = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey.trim()
-        val cleanModel = CustomApiModelsService.rawModelId(modelId).trim()
-        if (cleanKey.isBlank() || cleanModel.isBlank()) return@withContext null
-
+    ): String? {
         val titlePrompt = buildString {
             appendLine("Create a short, natural conversation title (3 to 6 words).")
             appendLine("Reply with ONLY the title. No quotes, no markdown, no trailing period.")
@@ -421,6 +506,21 @@ object CustomApiExecutor {
                 appendLine("Assistant: ${assistantResponse.trim().take(420)}")
             }
         }
+        val raw = generateQuickPrompt(baseUrl, apiKey, protocol, modelId, titlePrompt, maxTokens = 48) ?: return null
+        return id.vern.antigravity.service.ConversationTitleGenerator.sanitizeGeneratedTitle(raw)
+    }
+
+    suspend fun generateQuickPrompt(
+        baseUrl: String,
+        apiKey: String,
+        protocol: String,
+        modelId: String,
+        promptText: String,
+        maxTokens: Int = 96
+    ): String? = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        val cleanModel = CustomApiModelsService.rawModelId(modelId).trim()
+        if (cleanKey.isBlank() || cleanModel.isBlank()) return@withContext null
 
         val useAnthropic = protocol.equals(CustomApiModelsService.PROTOCOL_ANTHROPIC, ignoreCase = true)
         var conn: HttpURLConnection? = null
@@ -438,11 +538,11 @@ object CustomApiExecutor {
                 val payload = JSONObject().apply {
                     put("model", cleanModel)
                     put("stream", false)
-                    put("max_tokens", 48)
+                    put("max_tokens", maxTokens)
                     put("messages", JSONArray().apply {
                         put(JSONObject().apply {
                             put("role", "user")
-                            put("content", titlePrompt)
+                            put("content", promptText)
                         })
                     })
                 }
@@ -450,9 +550,8 @@ object CustomApiExecutor {
                 if (conn.responseCode !in 200..299) return@withContext null
                 val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
                 val json = JSONObject(body)
-                val raw = json.optJSONArray("choices")?.optJSONObject(0)
-                    ?.optJSONObject("message")?.optString("content").orEmpty()
-                id.vern.antigravity.service.ConversationTitleGenerator.sanitizeGeneratedTitle(raw)
+                json.optJSONArray("choices")?.optJSONObject(0)
+                    ?.optJSONObject("message")?.optString("content")?.trim()?.ifBlank { null }
             } else {
                 val url = URL(CustomApiModelsService.resolveAnthropicMessagesUrl(baseUrl))
                 conn = (url.openConnection() as HttpURLConnection).apply {
@@ -466,12 +565,12 @@ object CustomApiExecutor {
                 }
                 val payload = JSONObject().apply {
                     put("model", cleanModel)
-                    put("max_tokens", 48)
+                    put("max_tokens", maxTokens)
                     put("stream", false)
                     put("messages", JSONArray().apply {
                         put(JSONObject().apply {
                             put("role", "user")
-                            put("content", titlePrompt)
+                            put("content", promptText)
                         })
                     })
                 }
@@ -480,11 +579,10 @@ object CustomApiExecutor {
                 val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
                 val json = JSONObject(body)
                 val arr = json.optJSONArray("content") ?: return@withContext null
-                val raw = (0 until arr.length())
+                (0 until arr.length())
                     .mapNotNull { arr.optJSONObject(it) }
                     .firstOrNull { it.optString("type") == "text" }
-                    ?.optString("text").orEmpty()
-                id.vern.antigravity.service.ConversationTitleGenerator.sanitizeGeneratedTitle(raw)
+                    ?.optString("text")?.trim()?.ifBlank { null }
             }
         } catch (_: Exception) {
             null
@@ -497,23 +595,62 @@ object CustomApiExecutor {
         rootDir: File,
         extRoot: File?,
         hasStoragePermission: Boolean,
-        projectMemoryContext: String?
+        projectMemoryContext: String?,
+        mcpTools: List<McpDiscoveredTool> = emptyList(),
+        allowWebFetch: Boolean = true,
+        allowQuestion: Boolean = false,
+        allowSubagent: Boolean = false
     ): String = buildString {
         appendLine("You are an autonomous AI assistant running inside Antigravity for Android.")
         appendLine("Active workspace directory: ${rootDir.absolutePath}")
         if (extRoot != null) {
             appendLine("Android File Manager root (/sdcard): ${extRoot.absolutePath} (All Files Access: ${if (hasStoragePermission) "GRANTED" else "NOT GRANTED"})")
         }
-        appendLine("Available tools: list_files, read_file, write_file, edit_file, search_files, run_command.")
+        val toolNames = mutableListOf("list_files", "read_file", "write_file", "edit_file", "search_files", "run_command")
+        if (allowWebFetch) toolNames += "web_fetch"
+        if (allowQuestion) toolNames += "ask_question"
+        if (allowSubagent) toolNames += "spawn_subagent"
+        mcpTools.forEach { toolNames += it.qualifiedName }
+        appendLine("Available tools: ${toolNames.joinToString(", ")}.")
         appendLine("Rules:")
         appendLine("- Always inspect files before editing when modifying existing files.")
-        appendLine("- You can read and write files in the active workspace or Android File Manager paths (such as /sdcard/Download, /sdcard/Documents, /sdcard/Movies) when storage access is granted.")
+        appendLine("- You can read and write files in the active workspace or Android File Manager paths (such as /sdcard/Download, /sdcard/Documents, /sdcard/Movies) when storage access and workspace policies permit.")
         appendLine("- Use run_command for shell tasks, git, python3, or ffmpeg operations inside the Linux userspace.")
         appendLine("- Be accurate and report only paths, outputs, and results you actually observed.")
         if (!projectMemoryContext.isNullOrBlank()) {
             appendLine()
             appendLine(projectMemoryContext.take(6000))
         }
+    }
+
+    private fun compactMessagesIfNeeded(messages: JSONArray, preserveHeadCount: Int) {
+        if (messages.length() <= preserveHeadCount + 6) return
+        val totalChars = messages.toString().length
+        if (totalChars <= MAX_HISTORY_CHARS_BEFORE_COMPACT) return
+
+        val headCount = preserveHeadCount.coerceAtMost(messages.length())
+        val tailStart = (messages.length() - 6).coerceAtLeast(headCount)
+        if (tailStart <= headCount + 1) return
+
+        val summarySb = StringBuilder("[Compacted earlier tool rounds to save context:]\n")
+        for (i in headCount until tailStart) {
+            val obj = messages.optJSONObject(i) ?: continue
+            val role = obj.optString("role", "msg")
+            val preview = obj.opt("content")?.toString()?.replace('\n', ' ')?.take(160).orEmpty()
+            if (preview.isNotBlank()) {
+                summarySb.append("- ").append(role).append(": ").appendLine(preview)
+            }
+        }
+        val compacted = JSONArray()
+        for (i in 0 until headCount) compacted.put(messages.get(i))
+        compacted.put(JSONObject().apply {
+            put("role", "user")
+            put("content", summarySb.toString().take(2800))
+        })
+        for (i in tailStart until messages.length()) compacted.put(messages.get(i))
+
+        while (messages.length() > 0) messages.remove(messages.length() - 1)
+        for (i in 0 until compacted.length()) messages.put(compacted.get(i))
     }
 
     private fun buildOpenAiInitialMessages(
@@ -627,14 +764,37 @@ object CustomApiExecutor {
     private fun encodeAttachedImagesForOpenAi(attachments: List<AttachedFile>): List<JSONObject> {
         val out = mutableListOf<JSONObject>()
         for (att in attachments) {
-            if (!att.mimeType.startsWith("image/", ignoreCase = true)) continue
+            val mime = att.mimeType.lowercase()
             val b64 = readAttachmentBase64(att) ?: continue
-            out.add(JSONObject().apply {
-                put("type", "image_url")
-                put("image_url", JSONObject().apply {
-                    put("url", "data:${att.mimeType};base64,$b64")
-                })
-            })
+            when {
+                mime.startsWith("image/") -> {
+                    out.add(JSONObject().apply {
+                        put("type", "image_url")
+                        put("image_url", JSONObject().apply {
+                            put("url", "data:${att.mimeType};base64,$b64")
+                        })
+                    })
+                }
+                mime == "application/pdf" || att.name.endsWith(".pdf", ignoreCase = true) || mime.startsWith("video/") -> {
+                    out.add(JSONObject().apply {
+                        put("type", "file")
+                        put("file", JSONObject().apply {
+                            put("filename", att.name)
+                            put("file_data", "data:${att.mimeType};base64,$b64")
+                        })
+                    })
+                }
+                mime.startsWith("audio/") -> {
+                    val fmt = att.name.substringAfterLast('.', "mp3").lowercase()
+                    out.add(JSONObject().apply {
+                        put("type", "input_audio")
+                        put("input_audio", JSONObject().apply {
+                            put("data", b64)
+                            put("format", fmt)
+                        })
+                    })
+                }
+            }
         }
         return out
     }
@@ -642,16 +802,30 @@ object CustomApiExecutor {
     private fun encodeAttachedImagesForAnthropic(attachments: List<AttachedFile>): List<JSONObject> {
         val out = mutableListOf<JSONObject>()
         for (att in attachments) {
-            if (!att.mimeType.startsWith("image/", ignoreCase = true)) continue
+            val mime = att.mimeType.lowercase()
             val b64 = readAttachmentBase64(att) ?: continue
-            out.add(JSONObject().apply {
-                put("type", "image")
-                put("source", JSONObject().apply {
-                    put("type", "base64")
-                    put("media_type", att.mimeType)
-                    put("data", b64)
-                })
-            })
+            when {
+                mime.startsWith("image/") -> {
+                    out.add(JSONObject().apply {
+                        put("type", "image")
+                        put("source", JSONObject().apply {
+                            put("type", "base64")
+                            put("media_type", att.mimeType)
+                            put("data", b64)
+                        })
+                    })
+                }
+                mime == "application/pdf" || att.name.endsWith(".pdf", ignoreCase = true) -> {
+                    out.add(JSONObject().apply {
+                        put("type", "document")
+                        put("source", JSONObject().apply {
+                            put("type", "base64")
+                            put("media_type", "application/pdf")
+                            put("data", b64)
+                        })
+                    })
+                }
+            }
         }
         return out
     }
@@ -664,12 +838,17 @@ object CustomApiExecutor {
         }.getOrNull()
     }
 
-    private fun buildToolSpecs(): List<Triple<String, String, JSONObject>> {
+    private fun buildToolSpecs(
+        mcpTools: List<McpDiscoveredTool> = emptyList(),
+        allowWebFetch: Boolean = true,
+        allowQuestion: Boolean = false,
+        allowSubagent: Boolean = false
+    ): List<Triple<String, String, JSONObject>> {
         fun prop(type: String, desc: String): JSONObject = JSONObject().apply {
             put("type", type)
             put("description", desc)
         }
-        return listOf(
+        val list = mutableListOf(
             Triple(
                 "list_files",
                 "List files and subdirectories inside a directory.",
@@ -745,11 +924,75 @@ object CustomApiExecutor {
                 }
             )
         )
+        if (allowWebFetch) {
+            list.add(
+                Triple(
+                    "web_fetch",
+                    "Fetch a web page or JSON API URL over HTTP/HTTPS and return clean readable text.",
+                    JSONObject().apply {
+                        put("type", "object")
+                        put("properties", JSONObject().apply {
+                            put("url", prop("string", "HTTP or HTTPS URL to fetch."))
+                            put("max_chars", prop("integer", "Maximum response characters to return (default 16000)."))
+                        })
+                        put("required", JSONArray().put("url"))
+                    }
+                )
+            )
+        }
+        if (allowQuestion) {
+            list.add(
+                Triple(
+                    "ask_question",
+                    "Ask the user a structured multiple-choice clarification question and wait for their selection.",
+                    JSONObject().apply {
+                        put("type", "object")
+                        put("properties", JSONObject().apply {
+                            put("title", prop("string", "Short dialog header."))
+                            put("question", prop("string", "Question to ask the user."))
+                            put("options", JSONArray().let {
+                                JSONObject().apply {
+                                    put("type", "array")
+                                    put("description", "List of option label strings.")
+                                    put("items", JSONObject().put("type", "string"))
+                                }
+                            })
+                        })
+                        put("required", JSONArray().put("question"))
+                    }
+                )
+            )
+        }
+        if (allowSubagent) {
+            list.add(
+                Triple(
+                    "spawn_subagent",
+                    "Delegate an isolated subtask to a child agent and return its result.",
+                    JSONObject().apply {
+                        put("type", "object")
+                        put("properties", JSONObject().apply {
+                            put("role", prop("string", "Short role name (e.g. Researcher, Debugger, Verifier)."))
+                            put("prompt", prop("string", "Self-contained subtask prompt with expected output."))
+                        })
+                        put("required", JSONArray().put("role").put("prompt"))
+                    }
+                )
+            )
+        }
+        mcpTools.forEach { t ->
+            list.add(Triple(t.qualifiedName, t.description, t.inputSchema))
+        }
+        return list
     }
 
-    private fun buildOpenAiToolsSchema(): JSONArray {
+    private fun buildOpenAiToolsSchema(
+        mcpTools: List<McpDiscoveredTool>,
+        allowWebFetch: Boolean,
+        allowQuestion: Boolean,
+        allowSubagent: Boolean
+    ): JSONArray {
         val arr = JSONArray()
-        for ((name, desc, params) in buildToolSpecs()) {
+        for ((name, desc, params) in buildToolSpecs(mcpTools, allowWebFetch, allowQuestion, allowSubagent)) {
             arr.put(JSONObject().apply {
                 put("type", "function")
                 put("function", JSONObject().apply {
@@ -762,9 +1005,14 @@ object CustomApiExecutor {
         return arr
     }
 
-    private fun buildAnthropicToolsSchema(): JSONArray {
+    private fun buildAnthropicToolsSchema(
+        mcpTools: List<McpDiscoveredTool>,
+        allowWebFetch: Boolean,
+        allowQuestion: Boolean,
+        allowSubagent: Boolean
+    ): JSONArray {
         val arr = JSONArray()
-        for ((name, desc, params) in buildToolSpecs()) {
+        for ((name, desc, params) in buildToolSpecs(mcpTools, allowWebFetch, allowQuestion, allowSubagent)) {
             arr.put(JSONObject().apply {
                 put("name", name)
                 put("description", desc)
@@ -825,6 +1073,7 @@ object CustomApiExecutor {
             val pendingCalls = TreeMap<Int, PendingOpenAiToolCall>()
             val rawNonStreamSb = StringBuilder()
             var sawSseEvent = false
+            var capturedUsage: ParsedTokenUsage? = null
 
             BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                 while (currentCoroutineContext().isActive) {
@@ -841,6 +1090,7 @@ object CustomApiExecutor {
                             val msg = errObj.optString("message").ifBlank { data }
                             return LlmTurnOutcome("", "", emptyList(), "API error: $msg")
                         }
+                        TokenUsageTracker.parseUsageJson(obj)?.let { capturedUsage = it }
                         val choice = obj.optJSONArray("choices")?.optJSONObject(0) ?: continue
                         val delta = choice.optJSONObject("delta") ?: choice.optJSONObject("message") ?: continue
 
@@ -888,6 +1138,7 @@ object CustomApiExecutor {
                     if (errObj != null) {
                         return LlmTurnOutcome("", "", emptyList(), "API error: ${errObj.optString("message").ifBlank { rawNonStreamSb.toString().take(300) }}")
                     }
+                    TokenUsageTracker.parseUsageJson(obj)?.let { capturedUsage = it }
                     val msg = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
                     if (msg != null) {
                         val reasoning = msg.optString("reasoning_content", "").ifEmpty { msg.optString("reasoning", "") }
@@ -933,7 +1184,8 @@ object CustomApiExecutor {
             return LlmTurnOutcome(
                 text = splitter.textSb.toString(),
                 thinking = combinedThinking,
-                toolCalls = resolvedCalls
+                toolCalls = resolvedCalls,
+                usage = capturedUsage
             )
         } catch (e: CancellationException) {
             throw e
@@ -1000,6 +1252,9 @@ object CustomApiExecutor {
             val blocks = TreeMap<Int, PendingAnthropicBlock>()
             val rawNonStreamSb = StringBuilder()
             var sawSseEvent = false
+            var anthropicInputTokens = 0
+            var anthropicOutputTokens = 0
+            var anthropicCachedTokens = 0
 
             BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                 while (currentCoroutineContext().isActive) {
@@ -1014,6 +1269,19 @@ object CustomApiExecutor {
                             "error" -> {
                                 val msg = obj.optJSONObject("error")?.optString("message").orEmpty().ifBlank { data }
                                 return LlmTurnOutcome("", "", emptyList(), "API error: $msg")
+                            }
+                            "message_start" -> {
+                                val u = obj.optJSONObject("message")?.optJSONObject("usage")
+                                if (u != null) {
+                                    anthropicInputTokens = u.optInt("input_tokens", anthropicInputTokens).coerceAtLeast(0)
+                                    anthropicCachedTokens = u.optInt("cache_read_input_tokens", anthropicCachedTokens).coerceAtLeast(0)
+                                }
+                            }
+                            "message_delta" -> {
+                                val u = obj.optJSONObject("usage")
+                                if (u != null) {
+                                    anthropicOutputTokens = u.optInt("output_tokens", anthropicOutputTokens).coerceAtLeast(0)
+                                }
                             }
                             "content_block_start" -> {
                                 val idx = obj.optInt("index", blocks.size)
@@ -1062,6 +1330,11 @@ object CustomApiExecutor {
                     if (errObj != null) {
                         return LlmTurnOutcome("", "", emptyList(), "API error: ${errObj.optString("message").ifBlank { rawNonStreamSb.toString().take(300) }}")
                     }
+                    TokenUsageTracker.parseUsageJson(obj)?.let { u ->
+                        anthropicInputTokens = u.inputTokens
+                        anthropicOutputTokens = u.outputTokens
+                        anthropicCachedTokens = u.cachedTokens
+                    }
                     val contentArr = obj.optJSONArray("content")
                     if (contentArr != null) {
                         for (i in 0 until contentArr.length()) {
@@ -1109,10 +1382,21 @@ object CustomApiExecutor {
                         argumentsJson = b.dataSb.toString().trim().ifBlank { "{}" }
                     )
                 }
+            val combinedUsage = if (anthropicInputTokens > 0 || anthropicOutputTokens > 0) {
+                ParsedTokenUsage(
+                    inputTokens = anthropicInputTokens,
+                    outputTokens = anthropicOutputTokens,
+                    cachedTokens = anthropicCachedTokens,
+                    totalTokens = anthropicInputTokens + anthropicOutputTokens
+                )
+            } else {
+                null
+            }
             return LlmTurnOutcome(
                 text = splitter.textSb.toString(),
                 thinking = combinedThinking,
-                toolCalls = resolvedCalls
+                toolCalls = resolvedCalls,
+                usage = combinedUsage
             )
         } catch (e: CancellationException) {
             throw e
@@ -1131,20 +1415,30 @@ object CustomApiExecutor {
         rootDir: File,
         extRoot: File?,
         homeDir: File,
-        allowCommandsWithoutPrompt: Boolean,
+        policyState: ToolPolicyState,
+        mcpToolMap: Map<String, McpDiscoveredTool>,
+        baseUrl: String,
+        apiKey: String,
+        protocol: String,
+        modelId: String,
+        securityPreset: String,
+        conversationId: String,
+        recursionDepth: Int,
         onPermissionRequest: suspend (PendingPermissionPrompt) -> String?,
-        onStepUpdate: (AgentExecutionStep) -> Unit
-    ): Pair<String, Boolean> {
+        onQuestionRequest: (suspend (PendingQuestionPrompt) -> Map<Int, String>?)?,
+        onSubagentUpdate: ((RunningSubagent) -> Unit)?,
+        onStepUpdate: (AgentExecutionStep) -> Unit,
+        onDiagnosticLog: (String) -> Unit
+    ): String {
         val args = runCatching { JSONObject(toolCall.argumentsJson.ifBlank { "{}" }) }.getOrDefault(JSONObject())
         val stepId = "custom_${toolCall.id}_${System.nanoTime()}"
-        var grantAlways = false
 
         when (toolCall.name) {
             "list_files" -> {
                 val rawPath = args.optString("path", "").trim()
                 val recursive = args.optBoolean("recursive", false)
                 val maxEntries = args.optInt("max_entries", 100).coerceIn(1, 500)
-                val (target, accessErr) = resolveAccessibleFile(context, rawPath, rootDir, extRoot, homeDir)
+                val (target, accessErr) = checkFileAccessWithPolicy(context, rawPath, rootDir, extRoot, homeDir, policyState, stepId, onPermissionRequest)
                 val displayName = target?.name?.ifBlank { target.absolutePath } ?: rawPath.ifBlank { rootDir.name }
                 onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.ANALYZED, title = displayName, filePath = target?.absolutePath, isCompleted = false))
                 val res = if (accessErr != null || target == null) {
@@ -1179,14 +1473,14 @@ object CustomApiExecutor {
                     }
                 }
                 onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.ANALYZED, title = displayName, detail = res.take(2000), filePath = target?.absolutePath, isCompleted = true))
-                return Pair(res, false)
+                return res
             }
 
             "read_file" -> {
                 val rawPath = args.optString("path", "").trim()
                 val startLine = args.optInt("start_line", 1).coerceAtLeast(1)
                 val endLineOpt = if (args.has("end_line")) args.optInt("end_line", startLine + MAX_READ_LINES - 1) else (startLine + MAX_READ_LINES - 1)
-                val (target, accessErr) = resolveAccessibleFile(context, rawPath, rootDir, extRoot, homeDir)
+                val (target, accessErr) = checkFileAccessWithPolicy(context, rawPath, rootDir, extRoot, homeDir, policyState, stepId, onPermissionRequest)
                 val displayName = target?.name ?: rawPath.substringAfterLast('/').ifBlank { "file" }
                 onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.ANALYZED, title = displayName, filePath = target?.absolutePath, isCompleted = false))
 
@@ -1197,11 +1491,11 @@ object CustomApiExecutor {
                 } else if (!target.exists() || !target.isFile) {
                     res = "File not found: ${target.absolutePath}"
                 } else if (isLikelyBinary(target)) {
-                    res = "Binary file: ${target.absolutePath} (${formatBytes(target.length())}). Use run_command (e.g., ffprobe/python3) to inspect media/binary metadata."
+                    res = "Binary file: ${target.absolutePath} (${formatBytes(target.length())}). Attach PDFs/images/audio directly in chat or use run_command (e.g., ffprobe/python3) to inspect metadata."
                 } else {
                     val allLines = runCatching { target.readLines(Charsets.UTF_8) }.getOrElse {
                         onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.ANALYZED, title = displayName, detail = it.message, filePath = target.absolutePath, isCompleted = true))
-                        return Pair("Failed to read file: ${it.message}", false)
+                        return "Failed to read file: ${it.message}"
                     }
                     val total = allLines.size
                     val sIdx = (startLine - 1).coerceAtMost(total)
@@ -1220,21 +1514,21 @@ object CustomApiExecutor {
                     res = sb.toString()
                 }
                 onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.ANALYZED, title = displayName, lines = linesTag, detail = res.take(2000), filePath = target?.absolutePath, isCompleted = true))
-                return Pair(res, false)
+                return res
             }
 
             "write_file" -> {
                 val rawPath = args.optString("path", "").trim()
                 val content = args.optString("content", "")
                 val append = args.optBoolean("append", false)
-                val (target, accessErr) = resolveAccessibleFile(context, rawPath, rootDir, extRoot, homeDir)
+                val (target, accessErr) = checkFileAccessWithPolicy(context, rawPath, rootDir, extRoot, homeDir, policyState, stepId, onPermissionRequest)
                 val displayName = target?.name ?: rawPath.substringAfterLast('/').ifBlank { "file" }
                 onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.EDITED, title = displayName, filePath = target?.absolutePath, isCompleted = false))
 
                 if (accessErr != null || target == null) {
                     val err = accessErr ?: "Invalid path"
                     onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.EDITED, title = displayName, detail = err, filePath = target?.absolutePath, isCompleted = true))
-                    return Pair(err, false)
+                    return err
                 }
 
                 var diffBadge: String? = null
@@ -1253,31 +1547,31 @@ object CustomApiExecutor {
                     "Failed to write ${target.absolutePath}: ${e.message}"
                 }
                 onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.EDITED, title = displayName, diff = diffBadge, detail = res, filePath = target.absolutePath, isCompleted = true))
-                return Pair(res, false)
+                return res
             }
 
             "edit_file" -> {
                 val rawPath = args.optString("path", "").trim()
                 val oldText = args.optString("old_text", "")
                 val newText = args.optString("new_text", "")
-                val (target, accessErr) = resolveAccessibleFile(context, rawPath, rootDir, extRoot, homeDir)
+                val (target, accessErr) = checkFileAccessWithPolicy(context, rawPath, rootDir, extRoot, homeDir, policyState, stepId, onPermissionRequest)
                 val displayName = target?.name ?: rawPath.substringAfterLast('/').ifBlank { "file" }
                 onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.EDITED, title = displayName, filePath = target?.absolutePath, isCompleted = false))
 
                 if (accessErr != null || target == null) {
                     val err = accessErr ?: "Invalid path"
                     onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.EDITED, title = displayName, detail = err, filePath = target?.absolutePath, isCompleted = true))
-                    return Pair(err, false)
+                    return err
                 }
                 if (!target.exists() || !target.isFile) {
                     val err = "File not found: ${target.absolutePath}"
                     onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.EDITED, title = displayName, detail = err, filePath = target.absolutePath, isCompleted = true))
-                    return Pair(err, false)
+                    return err
                 }
                 if (oldText.isEmpty()) {
                     val err = "old_text cannot be empty"
                     onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.EDITED, title = displayName, detail = err, filePath = target.absolutePath, isCompleted = true))
-                    return Pair(err, false)
+                    return err
                 }
 
                 var diffBadge: String? = null
@@ -1300,13 +1594,13 @@ object CustomApiExecutor {
                     "Failed to edit ${target.absolutePath}: ${e.message}"
                 }
                 onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.EDITED, title = displayName, diff = diffBadge, detail = res, filePath = target.absolutePath, isCompleted = true))
-                return Pair(res, false)
+                return res
             }
 
             "search_files" -> {
                 val query = args.optString("query", "").trim()
                 val rawPath = args.optString("path", "").trim()
-                val (target, accessErr) = resolveAccessibleFile(context, rawPath, rootDir, extRoot, homeDir)
+                val (target, accessErr) = checkFileAccessWithPolicy(context, rawPath, rootDir, extRoot, homeDir, policyState, stepId, onPermissionRequest)
                 onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.SEARCH, title = query.ifBlank { "*" }, isCompleted = false))
 
                 val res = if (query.isBlank()) {
@@ -1346,17 +1640,17 @@ object CustomApiExecutor {
                     else matches.joinToString("\n")
                 }
                 onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.SEARCH, title = query.ifBlank { "*" }, detail = res.take(2000), isCompleted = true))
-                return Pair(res, false)
+                return res
             }
 
             "run_command" -> {
                 val command = args.optString("command", "").trim()
                 if (command.isBlank()) {
-                    return Pair("command cannot be empty", false)
+                    return "command cannot be empty"
                 }
                 onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.COMMAND, title = command, isCompleted = false))
 
-                if (!allowCommandsWithoutPrompt) {
+                if (!policyState.allowCommandsAlways) {
                     val choice = onPermissionRequest(
                         PendingPermissionPrompt(
                             id = stepId,
@@ -1370,11 +1664,11 @@ object CustomApiExecutor {
                         )
                     )
                     if (choice == "allow_always") {
-                        grantAlways = true
+                        policyState.allowCommandsAlways = true
                     } else if (choice != "allow_once") {
                         val denied = "Command denied by user: $command"
                         onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.COMMAND, title = command, detail = denied, isCompleted = true))
-                        return Pair(denied, false)
+                        return denied
                     }
                 }
 
@@ -1394,12 +1688,237 @@ object CustomApiExecutor {
                     if (out.isNotEmpty()) appendLine(out)
                 }
                 onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.COMMAND, title = command, detail = resultText.take(3000), isCompleted = true))
-                return Pair(resultText, grantAlways)
+                return resultText
+            }
+
+            "web_fetch" -> {
+                val urlStr = args.optString("url", "").trim()
+                val maxChars = args.optInt("max_chars", 16_000).coerceIn(500, MAX_WEB_FETCH_CHARS)
+                onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.SEARCH, title = "Fetch ${urlStr.take(60)}", isCompleted = false))
+
+                if (policyState.internetAccess.equals("Deny", ignoreCase = true)) {
+                    val err = "Blocked by Internet Access policy (Deny): $urlStr"
+                    onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.SEARCH, title = "Fetch blocked", detail = err, isCompleted = true))
+                    return err
+                }
+                if (!urlStr.startsWith("http://", ignoreCase = true) && !urlStr.startsWith("https://", ignoreCase = true)) {
+                    val err = "Invalid URL scheme (must be http:// or https://): $urlStr"
+                    onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.SEARCH, title = "Fetch error", detail = err, isCompleted = true))
+                    return err
+                }
+                if (!WebViewBrowserManager.isUrlAllowedByAllowlist(urlStr, policyState.internetAllowlistRaw)) {
+                    val err = "Blocked by Internet Domain Allowlist: $urlStr"
+                    onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.SEARCH, title = "Fetch blocked", detail = err, isCompleted = true))
+                    return err
+                }
+                if (policyState.internetAccess.equals("Ask", ignoreCase = true) && !policyState.allowNetAlways) {
+                    val choice = onPermissionRequest(
+                        PendingPermissionPrompt(
+                            id = stepId,
+                            title = "Internet Access Request",
+                            detail = "Allow web_fetch to access:\n$urlStr",
+                            options = listOf(
+                                AcpPermissionOption("allow_once", "Allow Once", "allow"),
+                                AcpPermissionOption("allow_always", "Allow Always (this turn)", "allow"),
+                                AcpPermissionOption("deny", "Deny", "reject")
+                            )
+                        )
+                    )
+                    if (choice == "allow_always") {
+                        policyState.allowNetAlways = true
+                    } else if (choice != "allow_once") {
+                        val denied = "Internet fetch denied by user: $urlStr"
+                        onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.SEARCH, title = "Fetch denied", detail = denied, isCompleted = true))
+                        return denied
+                    }
+                }
+
+                val fetched = fetchWebUrlText(urlStr, maxChars)
+                onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.SEARCH, title = "Fetched ${urlStr.take(60)}", detail = fetched.take(1500), isCompleted = true))
+                return fetched
+            }
+
+            "ask_question" -> {
+                if (onQuestionRequest == null) {
+                    return "ask_question is unavailable in this execution context."
+                }
+                val title = args.optString("title", "Clarification Needed").ifBlank { "Clarification Needed" }
+                val questionText = args.optString("question", "").trim()
+                if (questionText.isBlank()) return "question cannot be empty."
+                val optsArr = args.optJSONArray("options")
+                val opts = mutableListOf<QuestionOptionItem>()
+                if (optsArr != null) {
+                    for (i in 0 until optsArr.length()) {
+                        val label = optsArr.optString(i, "").trim()
+                        if (label.isNotEmpty()) opts.add(QuestionOptionItem(label = label))
+                    }
+                }
+                onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.THOUGHT, title = title, detail = questionText, isCompleted = false))
+                val answers = onQuestionRequest(
+                    PendingQuestionPrompt(
+                        id = stepId,
+                        title = title,
+                        questions = listOf(InteractiveQuestionItem(question = questionText, isMultiSelect = false, options = opts))
+                    )
+                )
+                val formatted = answers?.values?.joinToString("; ")?.ifBlank { null }
+                    ?: "User dismissed or timed out without selecting an answer."
+                onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.THOUGHT, title = "$title -> $formatted", detail = formatted, isCompleted = true))
+                return "User answer: $formatted"
+            }
+
+            "spawn_subagent" -> {
+                if (recursionDepth >= 1) {
+                    return "Nested spawn_subagent depth limit reached."
+                }
+                val role = args.optString("role", "Subagent").ifBlank { "Subagent" }
+                val subPrompt = args.optString("prompt", "").trim()
+                if (subPrompt.isBlank()) return "spawn_subagent requires non-empty prompt."
+
+                val subId = "custom_sub_${UUID.randomUUID().toString().take(8)}"
+                val subRecord = RunningSubagent(
+                    id = subId,
+                    typeName = "custom-api",
+                    role = role,
+                    prompt = subPrompt,
+                    isRunning = true
+                )
+                onSubagentUpdate?.invoke(subRecord)
+                onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.WORKING, title = "$role: ${subPrompt.take(70)}", isCompleted = false))
+
+                val childResult = executeTurn(
+                    context = context,
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    protocol = protocol,
+                    modelId = modelId,
+                    prompt = "[Subagent Role: $role]\n$subPrompt",
+                    priorMessages = emptyList(),
+                    attachments = emptyList(),
+                    workingDir = rootDir,
+                    securityPreset = securityPreset,
+                    projectMemoryContext = null,
+                    conversationId = "$conversationId:$subId",
+                    nonWorkspaceFileAccess = policyState.nonWorkspaceFileAccess,
+                    internetAccess = policyState.internetAccess,
+                    internetAllowlistRaw = policyState.internetAllowlistRaw,
+                    maxToolRounds = 20,
+                    recursionDepth = recursionDepth + 1,
+                    onPermissionRequest = onPermissionRequest,
+                    onQuestionRequest = null,
+                    onSubagentUpdate = null,
+                    onStepUpdate = { },
+                    onThinkingDelta = { },
+                    onTextDelta = { },
+                    onDiagnosticLog = onDiagnosticLog
+                )
+                onSubagentUpdate?.invoke(subRecord.copy(isRunning = false))
+                val outputText = childResult.errorMessage?.let { "Subagent failed: $it" }
+                    ?: childResult.finalText.ifBlank { "(subagent produced empty response)" }
+                onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.WORKING, title = "Finished $role", detail = outputText.take(2000), isCompleted = true))
+                return outputText
             }
 
             else -> {
-                return Pair("Unknown tool: ${toolCall.name}", false)
+                val mcpTool = mcpToolMap[toolCall.name]
+                if (mcpTool != null) {
+                    onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.COMMAND, title = "MCP ${mcpTool.serverName}/${mcpTool.toolName}", isCompleted = false))
+                    val mcpResult = McpClientManager.callTool(context, rootDir, mcpTool, args)
+                    onStepUpdate(AgentExecutionStep(id = stepId, kind = AgentStepKind.COMMAND, title = "MCP ${mcpTool.serverName}/${mcpTool.toolName}", detail = mcpResult.take(2000), isCompleted = true))
+                    return mcpResult
+                }
+                return "Unknown tool: ${toolCall.name}"
             }
+        }
+    }
+
+    private suspend fun checkFileAccessWithPolicy(
+        context: Context,
+        rawPath: String,
+        rootDir: File,
+        extRoot: File?,
+        homeDir: File,
+        policyState: ToolPolicyState,
+        stepId: String,
+        onPermissionRequest: suspend (PendingPermissionPrompt) -> String?
+    ): Pair<File?, String?> {
+        val (target, baseErr) = resolveAccessibleFile(context, rawPath, rootDir, extRoot, homeDir)
+        if (baseErr != null || target == null) return Pair(target, baseErr)
+
+        val filesRoot = context.filesDir.canonicalFile
+        val inWorkspace = isUnderDir(target, rootDir.canonicalFile)
+        val inPrivate = isUnderDir(target, filesRoot)
+        if (!inWorkspace && !inPrivate) {
+            when {
+                policyState.nonWorkspaceFileAccess.equals("Deny", ignoreCase = true) -> {
+                    return Pair(null, "Blocked by Non-Workspace File Access policy (Deny): ${target.absolutePath}")
+                }
+                policyState.nonWorkspaceFileAccess.equals("Ask", ignoreCase = true) && !policyState.allowNonWsAlways -> {
+                    val choice = onPermissionRequest(
+                        PendingPermissionPrompt(
+                            id = "${stepId}_nonws",
+                            title = "Non-Workspace File Access",
+                            detail = "Allow access outside active workspace?\n${target.absolutePath}",
+                            options = listOf(
+                                AcpPermissionOption("allow_once", "Allow Once", "allow"),
+                                AcpPermissionOption("allow_always", "Allow Always (this turn)", "allow"),
+                                AcpPermissionOption("deny", "Deny", "reject")
+                            )
+                        )
+                    )
+                    when (choice) {
+                        "allow_always" -> policyState.allowNonWsAlways = true
+                        "allow_once" -> {}
+                        else -> return Pair(null, "Non-workspace file access denied by user: ${target.absolutePath}")
+                    }
+                }
+            }
+        }
+        return Pair(target, null)
+    }
+
+    private fun fetchWebUrlText(urlStr: String, maxChars: Int): String {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                setRequestProperty("User-Agent", "Antigravity-Android/1.0")
+            }
+            val status = conn.responseCode
+            val stream = if (status in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val contentType = conn.contentType.orEmpty().lowercase()
+            val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                val buf = CharArray(4096)
+                val sb = StringBuilder()
+                while (sb.length < 262_144) {
+                    val n = reader.read(buf)
+                    if (n <= 0) break
+                    sb.append(buf, 0, n)
+                }
+                sb.toString()
+            }.orEmpty()
+            val cleaned = if (contentType.contains("html") || raw.trimStart().startsWith("<")) {
+                raw.replace(Regex("(?is)<script[^>]*>.*?</script>"), " ")
+                    .replace(Regex("(?is)<style[^>]*>.*?</style>"), " ")
+                    .replace(Regex("<[^>]+>"), " ")
+                    .replace("&nbsp;", " ")
+                    .replace("&amp;", "&")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace(Regex("[ \\t\\x0B\\f\\r]+"), " ")
+                    .replace(Regex("\\n{3,}"), "\n\n")
+                    .trim()
+            } else {
+                raw.trim()
+            }
+            "HTTP $status ($urlStr)\n\n" + cleaned.take(maxChars)
+        } catch (e: Exception) {
+            "web_fetch failed ($urlStr): ${e.message}"
+        } finally {
+            runCatching { conn?.disconnect() }
         }
     }
 
@@ -1483,15 +2002,8 @@ object CustomApiExecutor {
         onLine: (String) -> Unit
     ): Int {
         val filesDir = context.filesDir
-        val homeDir = File(filesDir, "home").apply { mkdirs() }
-        val tmpDir = File(filesDir, "tmp").apply { mkdirs() }
-        val prefixDir = File(filesDir, "usr")
-        val prefixBin = File(prefixDir, "bin")
+        val prefixBin = File(filesDir, "usr/bin")
         val runtimeBin = File(filesDir, "runtime/bin")
-        val engineBin = File(filesDir, "engine/bin")
-        val gitExecDir = File(prefixDir, "libexec/git-core")
-        val validGitExec = if (gitExecDir.exists() && gitExecDir.isDirectory) gitExecDir else null
-        val validGitTemplate = File(prefixDir, "share/git-core/templates").apply { mkdirs() }
 
         val bashBin = when {
             File(prefixBin, "bash").canExecute() -> File(prefixBin, "bash").absolutePath
@@ -1501,41 +2013,7 @@ object CustomApiExecutor {
         }
 
         val pb = ProcessBuilder(bashBin, "-c", command)
-        pb.directory(if (workingDir.exists() && workingDir.isDirectory) workingDir else homeDir)
-        val env = pb.environment()
-        env.remove("LD_PRELOAD")
-        env["PREFIX"] = prefixDir.absolutePath
-        env["HOME"] = homeDir.absolutePath
-        env["TMPDIR"] = tmpDir.absolutePath
-        env["PWD"] = pb.directory().absolutePath
-        env["GIT_CONFIG_NOSYSTEM"] = "1"
-        env["GIT_ATTR_NOSYSTEM"] = "1"
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        if (validGitExec != null) env["GIT_EXEC_PATH"] = validGitExec.absolutePath
-        env["GIT_TEMPLATE_DIR"] = validGitTemplate.absolutePath
-        env["SHELL"] = bashBin
-        env["TERM"] = "xterm-256color"
-        env["LANG"] = "en_US.UTF-8"
-        env["PATH"] = buildString {
-            if (prefixBin.exists()) append("${prefixBin.absolutePath}:")
-            if (validGitExec != null) append("${validGitExec.absolutePath}:")
-            if (engineBin.exists()) append("${engineBin.absolutePath}:")
-            if (runtimeBin.exists()) append("${runtimeBin.absolutePath}:")
-            append("/system/bin")
-        }
-        env["LD_LIBRARY_PATH"] = "${File(prefixDir, "lib").absolutePath}:/system/lib64"
-        val certFile = File(prefixDir, "etc/tls/cert.pem")
-        if (certFile.exists()) {
-            env["SSL_CERT_FILE"] = certFile.absolutePath
-            env["CURL_CA_BUNDLE"] = certFile.absolutePath
-            env["GIT_SSL_CAINFO"] = certFile.absolutePath
-        }
-        val opensslConf = File(prefixDir, "etc/tls/openssl.cnf")
-        if (opensslConf.exists()) {
-            env["OPENSSL_CONF"] = opensslConf.absolutePath
-        }
-        env["AGY_APPLICATION_ID"] = context.packageName
-        env["APPLICATION_ID"] = context.packageName
+        McpClientManager.configureUserspaceProcessBuilder(context, pb, workingDir)
 
         var process: Process? = null
         val jobHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {

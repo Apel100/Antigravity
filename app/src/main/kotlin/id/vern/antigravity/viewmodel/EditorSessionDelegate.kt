@@ -4,6 +4,10 @@ import android.content.Context
 import android.widget.Toast
 import id.vern.antigravity.R
 import id.vern.antigravity.data.OpenTab
+import id.vern.antigravity.service.SshWorkspaceService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,7 +30,8 @@ class EditorSessionDelegate {
 
         val content = try {
             if (file.exists() && file.isFile) {
-                if (file.length() < 2 * 1024 * 1024) file.readText() else ""
+                if (file.extension.equals("pdf", ignoreCase = true)) ""
+                else if (file.length() < 2 * 1024 * 1024) file.readText() else ""
             } else ""
         } catch (_: Exception) {
             ""
@@ -98,6 +103,10 @@ class EditorSessionDelegate {
                 }
             }
             Toast.makeText(context, context.getString(R.string.file_saved_success, tab.file.name), Toast.LENGTH_SHORT).show()
+            val appCtx = context.applicationContext
+            CoroutineScope(Dispatchers.IO).launch {
+                SshWorkspaceService.pushMirrorFileIfBound(appCtx, tab.file)
+            }
             true
         } catch (e: Exception) {
             Toast.makeText(context, context.getString(R.string.file_saved_error, tab.file.name, e.message ?: ""), Toast.LENGTH_SHORT).show()

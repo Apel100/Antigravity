@@ -8,10 +8,13 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -23,34 +26,205 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
+data class BrowserTabSummary(
+    val tabId: String,
+    val url: String = "about:blank",
+    val title: String = "New Tab",
+    val isLoading: Boolean = false
+)
+
+data class BrowserConsoleEntry(
+    val level: String,
+    val message: String,
+    val source: String = "",
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+data class BrowserNetworkEntry(
+    val method: String,
+    val url: String,
+    val status: Int = 0,
+    val durationMs: Long = 0L,
+    val error: String = "",
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
 data class BrowserSnapshot(
+    val activeTabId: String = "tab-1",
     val url: String = "about:blank",
     val title: String = "",
     val isLoading: Boolean = false,
     val progress: Int = 0,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val tabs: List<BrowserTabSummary> = listOf(BrowserTabSummary("tab-1")),
+    val consoleLogs: List<BrowserConsoleEntry> = emptyList(),
+    val networkLogs: List<BrowserNetworkEntry> = emptyList()
 )
 
+private class BrowserTabRuntime(
+    val tabId: String,
+    val webView: WebView
+) {
+    var url: String = "about:blank"
+    var title: String = "New Tab"
+    var isLoading: Boolean = false
+    var progress: Int = 0
+    var canGoBack: Boolean = false
+    var canGoForward: Boolean = false
+    var lastError: String? = null
+    var pageLoadLatch: CountDownLatch? = null
+    val consoleLogs: MutableList<BrowserConsoleEntry> = Collections.synchronizedList(mutableListOf())
+    val networkLogs: MutableList<BrowserNetworkEntry> = Collections.synchronizedList(mutableListOf())
+}
+
 object WebViewBrowserManager {
+    private const val MAX_LOG_ENTRIES = 200
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var webView: WebView? = null
+    private val tabCounter = AtomicInteger(1)
+    private val tabOrder = mutableListOf<String>()
+    private val tabs = linkedMapOf<String, BrowserTabRuntime>()
+    private var activeTabId: String = "tab-1"
     private var hostContainer: FrameLayout? = null
-    private var pageLoadLatch: CountDownLatch? = null
 
     private val mutableState = MutableStateFlow(BrowserSnapshot())
     val state: StateFlow<BrowserSnapshot> = mutableState.asStateFlow()
 
+    private fun resolveTabIdLocked(requestedTabId: String?): String {
+        val candidate = requestedTabId?.trim().orEmpty()
+        return if (candidate.isNotEmpty() && tabs.containsKey(candidate)) candidate else activeTabId
+    }
+
+    private fun publishSnapshotLocked() {
+        val active = tabs[activeTabId]
+        val tabSummaries = tabOrder.mapNotNull { id ->
+            tabs[id]?.let {
+                BrowserTabSummary(
+                    tabId = it.tabId,
+                    url = it.url,
+                    title = it.title.ifBlank { it.url.ifBlank { "New Tab" } },
+                    isLoading = it.isLoading
+                )
+            }
+        }.ifEmpty { listOf(BrowserTabSummary("tab-1")) }
+
+        mutableState.value = BrowserSnapshot(
+            activeTabId = activeTabId,
+            url = active?.url ?: "about:blank",
+            title = active?.title.orEmpty(),
+            isLoading = active?.isLoading == true,
+            progress = active?.progress ?: 0,
+            canGoBack = active?.canGoBack == true,
+            canGoForward = active?.canGoForward == true,
+            lastError = active?.lastError,
+            tabs = tabSummaries,
+            consoleLogs = active?.consoleLogs?.toList().orEmpty(),
+            networkLogs = active?.networkLogs?.toList().orEmpty()
+        )
+    }
+
+    private fun appendConsoleLog(tab: BrowserTabRuntime, entry: BrowserConsoleEntry) {
+        synchronized(tab.consoleLogs) {
+            tab.consoleLogs.add(entry)
+            if (tab.consoleLogs.size > MAX_LOG_ENTRIES) {
+                tab.consoleLogs.removeAt(0)
+            }
+        }
+        mainHandler.post { publishSnapshotLocked() }
+    }
+
+    private fun appendNetworkLog(tab: BrowserTabRuntime, entry: BrowserNetworkEntry) {
+        synchronized(tab.networkLogs) {
+            tab.networkLogs.add(entry)
+            if (tab.networkLogs.size > MAX_LOG_ENTRIES) {
+                tab.networkLogs.removeAt(0)
+            }
+        }
+        mainHandler.post { publishSnapshotLocked() }
+    }
+
+    private val INSPECTOR_HOOK_JS = """
+        (function() {
+          if (window.__agyInspectorInstalled) return;
+          window.__agyInspectorInstalled = true;
+          function emitConsole(lvl, args) {
+            try {
+              var msg = Array.prototype.slice.call(args).map(function(a) {
+                if (typeof a === 'object') { try { return JSON.stringify(a); } catch(_) { return String(a); } }
+                return String(a);
+              }).join(' ');
+              window.AgyInspector && window.AgyInspector.onConsole(lvl, msg.slice(0, 1500));
+            } catch(_) {}
+          }
+          ['log', 'info', 'warn', 'error'].forEach(function(lvl) {
+            var orig = console[lvl];
+            console[lvl] = function() {
+              emitConsole(lvl, arguments);
+              return orig && orig.apply(console, arguments);
+            };
+          });
+          window.addEventListener('error', function(e) {
+            emitConsole('error', [e.message + ' (' + (e.filename || '') + ':' + (e.lineno || 0) + ')']);
+          });
+          window.addEventListener('unhandledrejection', function(e) {
+            emitConsole('error', ['UnhandledPromiseRejection: ' + (e.reason && (e.reason.message || e.reason) || 'unknown')]);
+          });
+          if (window.fetch) {
+            var origFetch = window.fetch;
+            window.fetch = function(input, init) {
+              var start = Date.now();
+              var url = typeof input === 'string' ? input : (input && input.url) || '';
+              var method = (init && init.method) || 'GET';
+              return origFetch.apply(this, arguments).then(function(resp) {
+                try {
+                  window.AgyInspector && window.AgyInspector.onNetwork(method.toUpperCase(), url, resp.status || 0, Date.now() - start, resp.ok ? '' : ('HTTP ' + resp.status));
+                } catch(_) {}
+                return resp;
+              }).catch(function(err) {
+                try {
+                  window.AgyInspector && window.AgyInspector.onNetwork(method.toUpperCase(), url, 0, Date.now() - start, String(err && err.message || err));
+                } catch(_) {}
+                throw err;
+              });
+            };
+          }
+          if (window.XMLHttpRequest) {
+            var origOpen = XMLHttpRequest.prototype.open;
+            var origSend = XMLHttpRequest.prototype.send;
+            XMLHttpRequest.prototype.open = function(m, u) {
+              this.__agyMethod = (m || 'GET').toUpperCase();
+              this.__agyUrl = String(u || '');
+              return origOpen.apply(this, arguments);
+            };
+            XMLHttpRequest.prototype.send = function() {
+              var xhr = this;
+              var start = Date.now();
+              xhr.addEventListener('loadend', function() {
+                try {
+                  var err = xhr.status >= 400 ? ('HTTP ' + xhr.status) : (xhr.status === 0 ? 'Network error' : '');
+                  window.AgyInspector && window.AgyInspector.onNetwork(xhr.__agyMethod || 'GET', xhr.__agyUrl || '', xhr.status || 0, Date.now() - start, err);
+                } catch(_) {}
+              });
+              return origSend.apply(this, arguments);
+            };
+          }
+        })();
+    """.trimIndent()
+
     @SuppressLint("SetJavaScriptEnabled")
-    private fun ensureWebView(context: Context): WebView {
-        webView?.let { return it }
+    private fun createTabRuntime(context: Context, tabId: String): BrowserTabRuntime {
         val appCtx = context.applicationContext
-        val wv = WebView(appCtx).apply {
+        val wv = WebView(appCtx)
+        val runtime = BrowserTabRuntime(tabId, wv)
+
+        wv.apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -69,43 +243,89 @@ object WebViewBrowserManager {
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
+            addJavascriptInterface(object {
+                @JavascriptInterface
+                fun onConsole(level: String, message: String) {
+                    appendConsoleLog(runtime, BrowserConsoleEntry(level = level, message = message, source = runtime.url))
+                }
+
+                @JavascriptInterface
+                fun onNetwork(method: String, url: String, status: Int, durationMs: Long, error: String) {
+                    appendNetworkLog(
+                        runtime,
+                        BrowserNetworkEntry(
+                            method = method,
+                            url = url,
+                            status = status,
+                            durationMs = durationMs,
+                            error = error
+                        )
+                    )
+                }
+            }, "AgyInspector")
+
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    mutableState.value = mutableState.value.copy(
-                        progress = newProgress,
-                        isLoading = newProgress in 1..99
-                    )
+                    runtime.progress = newProgress
+                    runtime.isLoading = newProgress in 1..99
+                    publishSnapshotLocked()
                 }
 
                 override fun onReceivedTitle(view: WebView?, title: String?) {
-                    mutableState.value = mutableState.value.copy(
-                        title = title.orEmpty(),
-                        url = view?.url ?: mutableState.value.url
-                    )
+                    runtime.title = title.orEmpty()
+                    runtime.url = view?.url ?: runtime.url
+                    publishSnapshotLocked()
+                }
+
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null) {
+                        appendConsoleLog(
+                            runtime,
+                            BrowserConsoleEntry(
+                                level = consoleMessage.messageLevel().name.lowercase(),
+                                message = consoleMessage.message().orEmpty(),
+                                source = "${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}"
+                            )
+                        )
+                    }
+                    return super.onConsoleMessage(consoleMessage)
                 }
             }
 
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                    mutableState.value = mutableState.value.copy(
-                        url = url ?: mutableState.value.url,
-                        isLoading = true,
-                        lastError = null,
-                        canGoBack = view?.canGoBack() == true,
-                        canGoForward = view?.canGoForward() == true
-                    )
+                    runtime.url = url ?: runtime.url
+                    runtime.isLoading = true
+                    runtime.lastError = null
+                    runtime.canGoBack = view?.canGoBack() == true
+                    runtime.canGoForward = view?.canGoForward() == true
+                    publishSnapshotLocked()
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    mutableState.value = mutableState.value.copy(
-                        url = url ?: view?.url ?: mutableState.value.url,
-                        title = view?.title ?: mutableState.value.title,
-                        isLoading = false,
-                        progress = 100,
-                        canGoBack = view?.canGoBack() == true,
-                        canGoForward = view?.canGoForward() == true
+                    runtime.url = url ?: view?.url ?: runtime.url
+                    runtime.title = view?.title ?: runtime.title
+                    runtime.isLoading = false
+                    runtime.progress = 100
+                    runtime.canGoBack = view?.canGoBack() == true
+                    runtime.canGoForward = view?.canGoForward() == true
+                    runCatching { view?.evaluateJavascript(INSPECTOR_HOOK_JS, null) }
+                    publishSnapshotLocked()
+                    runtime.pageLoadLatch?.countDown()
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    errorResponse: WebResourceResponse?
+                ) {
+                    val code = errorResponse?.statusCode ?: 0
+                    val reqUrl = request?.url?.toString().orEmpty()
+                    val method = request?.method ?: "GET"
+                    appendNetworkLog(
+                        runtime,
+                        BrowserNetworkEntry(method = method, url = reqUrl, status = code, error = "HTTP $code")
                     )
-                    pageLoadLatch?.countDown()
                 }
 
                 override fun onReceivedError(
@@ -113,27 +333,59 @@ object WebViewBrowserManager {
                     request: WebResourceRequest?,
                     error: WebResourceError?
                 ) {
+                    val reqUrl = request?.url?.toString().orEmpty()
+                    val desc = error?.description?.toString() ?: "Page load error"
+                    appendNetworkLog(
+                        runtime,
+                        BrowserNetworkEntry(method = request?.method ?: "GET", url = reqUrl, status = 0, error = desc)
+                    )
                     if (request?.isForMainFrame == true) {
-                        mutableState.value = mutableState.value.copy(
-                            lastError = error?.description?.toString() ?: "Load error",
-                            isLoading = false
-                        )
-                        pageLoadLatch?.countDown()
+                        runtime.isLoading = false
+                        runtime.lastError = desc
+                        publishSnapshotLocked()
+                        runtime.pageLoadLatch?.countDown()
                     }
                 }
             }
         }
-        webView = wv
-        return wv
+        return runtime
+    }
+
+    private fun ensureTab(context: Context, requestedTabId: String? = null): BrowserTabRuntime {
+        if (tabs.isEmpty()) {
+            val first = createTabRuntime(context, "tab-1")
+            tabs["tab-1"] = first
+            tabOrder.add("tab-1")
+            activeTabId = "tab-1"
+            publishSnapshotLocked()
+            return first
+        }
+        val id = resolveTabIdLocked(requestedTabId)
+        return tabs[id]!!
+    }
+
+    private fun attachActiveWebViewToHostLocked(context: Context) {
+        val container = hostContainer ?: return
+        val active = ensureTab(context)
+        val wv = active.webView
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        container.removeAllViews()
+        container.addView(
+            wv,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
     }
 
     private fun <T> runOnMainSync(timeoutMs: Long = 10_000L, block: () -> T): T {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             return block()
         }
-        val ref = AtomicReference<T>()
-        val errRef = AtomicReference<Throwable>()
         val latch = CountDownLatch(1)
+        val ref = AtomicReference<T>()
+        val errRef = AtomicReference<Throwable?>()
         mainHandler.post {
             try {
                 ref.set(block())
@@ -150,12 +402,12 @@ object WebViewBrowserManager {
         return ref.get()
     }
 
-    private fun evalJsRaw(context: Context, script: String, timeoutMs: Long = 10_000L): String {
+    private fun evalJsRaw(context: Context, script: String, tabId: String? = null, timeoutMs: Long = 10_000L): String {
         val resultRef = AtomicReference<String>("null")
         val latch = CountDownLatch(1)
         mainHandler.post {
-            val wv = ensureWebView(context)
-            wv.evaluateJavascript(script) { value ->
+            val runtime = ensureTab(context, tabId)
+            runtime.webView.evaluateJavascript(script) { value ->
                 resultRef.set(value ?: "null")
                 latch.countDown()
             }
@@ -176,28 +428,148 @@ object WebViewBrowserManager {
 
     fun attachToHost(context: Context, container: FrameLayout) {
         mainHandler.post {
-            val wv = ensureWebView(context)
-            (wv.parent as? ViewGroup)?.removeView(wv)
-            container.removeAllViews()
-            container.addView(
-                wv,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            )
             hostContainer = container
+            attachActiveWebViewToHostLocked(context)
         }
     }
 
     fun detachFromHost(container: FrameLayout) {
         mainHandler.post {
             if (hostContainer == container) {
-                val wv = webView
-                if (wv != null && wv.parent == container) {
-                    container.removeView(wv)
+                tabs[activeTabId]?.webView?.let { wv ->
+                    if (wv.parent == container) container.removeView(wv)
                 }
                 hostContainer = null
+            }
+        }
+    }
+
+    fun createTab(context: Context, url: String? = null, makeActive: Boolean = true): JSONObject {
+        val createdId = runOnMainSync {
+            ensureTab(context)
+            val newId = "tab-${tabCounter.incrementAndGet()}"
+            val rt = createTabRuntime(context, newId)
+            tabs[newId] = rt
+            tabOrder.add(newId)
+            if (makeActive) {
+                activeTabId = newId
+                attachActiveWebViewToHostLocked(context)
+            }
+            publishSnapshotLocked()
+            newId
+        }
+        return if (!url.isNullOrBlank()) {
+            navigate(context, url, tabId = createdId)
+        } else {
+            status(context, tabId = createdId).put("tabId", createdId)
+        }
+    }
+
+    fun switchTab(context: Context, tabId: String): JSONObject {
+        val switched = runOnMainSync {
+            if (!tabs.containsKey(tabId)) return@runOnMainSync false
+            activeTabId = tabId
+            attachActiveWebViewToHostLocked(context)
+            publishSnapshotLocked()
+            true
+        }
+        if (!switched) return JSONObject().put("ok", false).put("error", "Tab not found: $tabId")
+        return status(context, tabId = tabId)
+    }
+
+    fun closeTab(context: Context, tabId: String): JSONObject {
+        val closed = runOnMainSync {
+            val target = tabs[tabId] ?: return@runOnMainSync false
+            if (tabs.size <= 1) {
+                target.url = "about:blank"
+                target.title = "New Tab"
+                target.consoleLogs.clear()
+                target.networkLogs.clear()
+                target.webView.loadUrl("about:blank")
+                publishSnapshotLocked()
+                return@runOnMainSync true
+            }
+            tabs.remove(tabId)
+            tabOrder.remove(tabId)
+            runCatching {
+                (target.webView.parent as? ViewGroup)?.removeView(target.webView)
+                target.webView.destroy()
+            }
+            if (activeTabId == tabId) {
+                activeTabId = tabOrder.lastOrNull() ?: tabs.keys.first()
+                attachActiveWebViewToHostLocked(context)
+            }
+            publishSnapshotLocked()
+            true
+        }
+        return if (closed) listTabs() else JSONObject().put("ok", false).put("error", "Tab not found: $tabId")
+    }
+
+    fun listTabs(): JSONObject {
+        val snap = mutableState.value
+        val arr = JSONArray()
+        snap.tabs.forEach { t ->
+            arr.put(JSONObject().apply {
+                put("tabId", t.tabId)
+                put("url", t.url)
+                put("title", t.title)
+                put("isLoading", t.isLoading)
+                put("active", t.tabId == snap.activeTabId)
+            })
+        }
+        return JSONObject().apply {
+            put("ok", true)
+            put("activeTabId", snap.activeTabId)
+            put("tabs", arr)
+        }
+    }
+
+    fun getConsoleLogs(context: Context, tabId: String? = null, clear: Boolean = false): JSONObject {
+        return runOnMainSync {
+            val rt = ensureTab(context, tabId)
+            val arr = JSONArray()
+            synchronized(rt.consoleLogs) {
+                rt.consoleLogs.forEach { entry ->
+                    arr.put(JSONObject().apply {
+                        put("level", entry.level)
+                        put("message", entry.message)
+                        if (entry.source.isNotBlank()) put("source", entry.source)
+                        put("timestampMs", entry.timestampMs)
+                    })
+                }
+                if (clear) rt.consoleLogs.clear()
+            }
+            if (clear) publishSnapshotLocked()
+            JSONObject().apply {
+                put("ok", true)
+                put("tabId", rt.tabId)
+                put("entries", arr)
+            }
+        }
+    }
+
+    fun getNetworkLogs(context: Context, tabId: String? = null, clear: Boolean = false): JSONObject {
+        return runOnMainSync {
+            val rt = ensureTab(context, tabId)
+            val arr = JSONArray()
+            synchronized(rt.networkLogs) {
+                rt.networkLogs.forEach { entry ->
+                    arr.put(JSONObject().apply {
+                        put("method", entry.method)
+                        put("url", entry.url)
+                        put("status", entry.status)
+                        put("durationMs", entry.durationMs)
+                        if (entry.error.isNotBlank()) put("error", entry.error)
+                        put("timestampMs", entry.timestampMs)
+                    })
+                }
+                if (clear) rt.networkLogs.clear()
+            }
+            if (clear) publishSnapshotLocked()
+            JSONObject().apply {
+                put("ok", true)
+                put("tabId", rt.tabId)
+                put("requests", arr)
             }
         }
     }
@@ -208,7 +580,8 @@ object WebViewBrowserManager {
             .filter { it.isNotEmpty() }
         if (entries.isEmpty()) return true
         val host = try {
-            android.net.Uri.parse(url).host?.lowercase().orEmpty()
+            val javaHost = java.net.URI(url).host?.lowercase().orEmpty()
+            javaHost.ifBlank { android.net.Uri.parse(url)?.host?.lowercase().orEmpty() }
         } catch (_: Exception) {
             ""
         }
@@ -219,7 +592,14 @@ object WebViewBrowserManager {
         }
     }
 
-    fun navigate(context: Context, rawUrl: String, timeoutMs: Long = 20_000L, allowlistRaw: String = ""): JSONObject {
+    fun navigate(
+        context: Context,
+        rawUrl: String,
+        timeoutMs: Long = 20_000L,
+        allowlistRaw: String = "",
+        internetAccessPolicy: String = "Allow",
+        tabId: String? = null
+    ): JSONObject {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) {
             return JSONObject().put("ok", false).put("error", "URL is required")
@@ -233,13 +613,19 @@ object WebViewBrowserManager {
         } else {
             "https://$trimmed"
         }
+        val host = runCatching { android.net.Uri.parse(url).host.orEmpty() }.getOrDefault("")
+        val isLocal = host == "127.0.0.1" || host == "localhost" || url.startsWith("about:", true) || url.startsWith("file://", true)
+        if (!isLocal && internetAccessPolicy.equals("Deny", ignoreCase = true)) {
+            return JSONObject().put("ok", false).put("error", "External internet access is disabled by Project Overrides: $url")
+        }
         if (!isUrlAllowedByAllowlist(url, allowlistRaw)) {
             return JSONObject().put("ok", false).put("error", "Blocked by Browser Domain Allowlist: $url")
         }
 
         val latch = CountDownLatch(1)
-        mainHandler.post {
-            val wv = ensureWebView(context)
+        val resolvedId = runOnMainSync {
+            val rt = ensureTab(context, tabId)
+            val wv = rt.webView
             if (wv.width == 0 || wv.height == 0) {
                 wv.measure(
                     View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
@@ -247,20 +633,20 @@ object WebViewBrowserManager {
                 )
                 wv.layout(0, 0, 1080, 1920)
             }
-            pageLoadLatch = latch
+            rt.pageLoadLatch = latch
             wv.loadUrl(url)
+            rt.tabId
         }
         val completed = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
         if (completed) {
-            // Brief settle for client-side SPA hydration
             try { Thread.sleep(350L) } catch (_: InterruptedException) {}
         }
-        return status(context).apply {
+        return status(context, resolvedId).apply {
             put("timedOut", !completed)
         }
     }
 
-    fun getContent(context: Context, includeHtml: Boolean = false, maxChars: Int = 25_000): JSONObject {
+    fun getContent(context: Context, includeHtml: Boolean = false, maxChars: Int = 25_000, tabId: String? = null): JSONObject {
         val script = """
             (function() {
               const els = [];
@@ -269,44 +655,40 @@ object WebViewBrowserManager {
                 const el = nodes[i];
                 const rect = el.getBoundingClientRect();
                 if (rect.width === 0 && rect.height === 0) continue;
-                let selector = el.tagName.toLowerCase();
-                if (el.id) {
-                  selector = '#' + CSS.escape(el.id);
-                } else if (el.getAttribute('name')) {
-                  selector += '[name="' + el.getAttribute('name').replace(/"/g, '\\"') + '"]';
-                } else if (el.getAttribute('aria-label')) {
-                  selector += '[aria-label="' + el.getAttribute('aria-label').replace(/"/g, '\\"') + '"]';
-                } else if (el.getAttribute('placeholder')) {
-                  selector += '[placeholder="' + el.getAttribute('placeholder').replace(/"/g, '\\"') + '"]';
-                } else if (el.className && typeof el.className === 'string') {
-                  const cls = el.className.trim().split(/\s+/).slice(0, 2).filter(Boolean).map(c => '.' + CSS.escape(c)).join('');
-                  if (cls) selector += cls;
+                const tag = el.tagName.toLowerCase();
+                let sel = tag;
+                if (el.id) sel = '#' + el.id;
+                else if (el.getAttribute('name')) sel = tag + '[name="' + el.getAttribute('name') + '"]';
+                else if (el.className && typeof el.className === 'string') {
+                  const cls = el.className.trim().split(/\s+/).slice(0, 2).join('.');
+                  if (cls) sel = tag + '.' + cls;
                 }
-                const label = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('href') || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+                const label = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').trim().replace(/\s+/g, ' ').slice(0, 80);
                 els.push({
-                  tag: el.tagName.toLowerCase(),
-                  selector: selector,
+                  selector: sel,
+                  tag: tag,
                   text: label,
-                  href: el.getAttribute('href') || '',
-                  type: el.getAttribute('type') || ''
+                  href: el.getAttribute('href') || ''
                 });
               }
+              const txt = (document.body ? document.body.innerText : '').trim().slice(0, $maxChars);
               return JSON.stringify({
                 url: location.href,
                 title: document.title || '',
-                text: (document.body ? document.body.innerText : '').slice(0, $maxChars),
+                text: txt,
                 html: ${if (includeHtml) "document.documentElement.outerHTML.slice(0, $maxChars)" else "null"},
                 elements: els
               });
             })();
         """.trimIndent()
 
-        val raw = evalJsRaw(context, script)
-        val parsed = unquoteJsResult(raw)?.toString() ?: "{}"
+        val raw = evalJsRaw(context, script, tabId = tabId)
         return try {
-            val data = JSONObject(parsed)
+            val jsonStr = unquoteJsResult(raw)?.toString() ?: "{}"
+            val data = JSONObject(jsonStr)
             JSONObject().apply {
                 put("ok", true)
+                put("tabId", tabId ?: activeTabId)
                 put("url", data.optString("url"))
                 put("title", data.optString("title"))
                 put("text", data.optString("text"))
@@ -318,7 +700,7 @@ object WebViewBrowserManager {
         }
     }
 
-    fun click(context: Context, selector: String): JSONObject {
+    fun click(context: Context, selector: String, tabId: String? = null): JSONObject {
         val q = JSONObject.quote(selector)
         val script = """
             (function() {
@@ -341,20 +723,20 @@ object WebViewBrowserManager {
             })();
         """.trimIndent()
 
-        val raw = evalJsRaw(context, script)
+        val raw = evalJsRaw(context, script, tabId = tabId)
         try { Thread.sleep(450L) } catch (_: InterruptedException) {}
         val parsed = try {
             JSONObject(unquoteJsResult(raw)?.toString() ?: "{}")
         } catch (_: Exception) {
             JSONObject().put("ok", false).put("error", raw)
         }
-        val snap = status(context)
+        val snap = status(context, tabId = tabId)
         parsed.put("url", snap.optString("url"))
         parsed.put("title", snap.optString("title"))
         return parsed
     }
 
-    fun type(context: Context, selector: String, text: String, submit: Boolean = false): JSONObject {
+    fun type(context: Context, selector: String, text: String, submit: Boolean = false, tabId: String? = null): JSONObject {
         val qSel = JSONObject.quote(selector)
         val qTxt = JSONObject.quote(text)
         val script = """
@@ -379,7 +761,7 @@ object WebViewBrowserManager {
             })();
         """.trimIndent()
 
-        val raw = evalJsRaw(context, script)
+        val raw = evalJsRaw(context, script, tabId = tabId)
         if (submit) {
             try { Thread.sleep(500L) } catch (_: InterruptedException) {}
         }
@@ -388,39 +770,40 @@ object WebViewBrowserManager {
         } catch (_: Exception) {
             JSONObject().put("ok", false).put("error", raw)
         }
-        val snap = status(context)
+        val snap = status(context, tabId = tabId)
         parsed.put("url", snap.optString("url"))
         parsed.put("title", snap.optString("title"))
         return parsed
     }
 
-    fun scroll(context: Context, deltaY: Int = 600, toTop: Boolean = false, toBottom: Boolean = false): JSONObject {
+    fun scroll(context: Context, deltaY: Int = 600, toTop: Boolean = false, toBottom: Boolean = false, tabId: String? = null): JSONObject {
         val script = when {
             toTop -> "window.scrollTo(0, 0); JSON.stringify({ ok: true, scrollY: window.scrollY, scrollHeight: document.documentElement.scrollHeight });"
             toBottom -> "window.scrollTo(0, document.documentElement.scrollHeight); JSON.stringify({ ok: true, scrollY: window.scrollY, scrollHeight: document.documentElement.scrollHeight });"
             else -> "window.scrollBy(0, $deltaY); JSON.stringify({ ok: true, scrollY: window.scrollY, scrollHeight: document.documentElement.scrollHeight });"
         }
-        val raw = evalJsRaw(context, script)
+        val raw = evalJsRaw(context, script, tabId = tabId)
         return try {
             JSONObject(unquoteJsResult(raw)?.toString() ?: "{}")
         } catch (_: Exception) {
-            JSONObject().put("ok", true)
+            JSONObject().put("ok", true).put("result", raw)
         }
     }
 
-    fun evalJs(context: Context, script: String, policy: String): JSONObject {
-        if (policy.equals("Disabled", ignoreCase = true) || policy.equals("Deny", ignoreCase = true)) {
+    fun evalJs(context: Context, script: String, jsPolicy: String = "Allow", tabId: String? = null): JSONObject {
+        if (jsPolicy.equals("Deny", ignoreCase = true) || jsPolicy.equals("Off", ignoreCase = true)) {
             return JSONObject()
                 .put("ok", false)
                 .put("error", "Arbitrary JavaScript evaluation is disabled by Browser JS Policy.")
         }
-        val raw = evalJsRaw(context, script)
+        val raw = evalJsRaw(context, script, tabId = tabId)
         return JSONObject()
             .put("ok", true)
+            .put("tabId", tabId ?: activeTabId)
             .put("result", unquoteJsResult(raw))
     }
 
-    fun screenshot(context: Context, outputPath: String? = null): JSONObject {
+    fun screenshot(context: Context, outputPath: String? = null, tabId: String? = null): JSONObject {
         val targetFile = if (!outputPath.isNullOrBlank()) {
             File(outputPath).apply { parentFile?.mkdirs() }
         } else {
@@ -428,7 +811,8 @@ object WebViewBrowserManager {
         }
 
         return runOnMainSync {
-            val wv = ensureWebView(context)
+            val rt = ensureTab(context, tabId)
+            val wv = rt.webView
             val width = if (wv.width > 0) wv.width else 1080
             val height = if (wv.height > 0) wv.height else 1920
             if (wv.width == 0 || wv.height == 0) {
@@ -447,6 +831,7 @@ object WebViewBrowserManager {
             bitmap.recycle()
             JSONObject().apply {
                 put("ok", true)
+                put("tabId", rt.tabId)
                 put("path", targetFile.absolutePath)
                 put("width", width)
                 put("height", height)
@@ -456,9 +841,10 @@ object WebViewBrowserManager {
         }
     }
 
-    fun back(context: Context): JSONObject {
+    fun back(context: Context, tabId: String? = null): JSONObject {
         val moved = runOnMainSync {
-            val wv = ensureWebView(context)
+            val rt = ensureTab(context, tabId)
+            val wv = rt.webView
             if (wv.canGoBack()) {
                 wv.goBack()
                 true
@@ -467,12 +853,13 @@ object WebViewBrowserManager {
         if (moved) {
             try { Thread.sleep(450L) } catch (_: InterruptedException) {}
         }
-        return status(context).put("navigatedBack", moved)
+        return status(context, tabId).put("navigatedBack", moved)
     }
 
-    fun forward(context: Context): JSONObject {
+    fun forward(context: Context, tabId: String? = null): JSONObject {
         val moved = runOnMainSync {
-            val wv = ensureWebView(context)
+            val rt = ensureTab(context, tabId)
+            val wv = rt.webView
             if (wv.canGoForward()) {
                 wv.goForward()
                 true
@@ -481,33 +868,37 @@ object WebViewBrowserManager {
         if (moved) {
             try { Thread.sleep(450L) } catch (_: InterruptedException) {}
         }
-        return status(context).put("navigatedForward", moved)
+        return status(context, tabId).put("navigatedForward", moved)
     }
 
-    fun reload(context: Context): JSONObject {
+    fun reload(context: Context, tabId: String? = null): JSONObject {
         val latch = CountDownLatch(1)
-        mainHandler.post {
-            val wv = ensureWebView(context)
-            pageLoadLatch = latch
-            wv.reload()
+        val resolvedId = runOnMainSync {
+            val rt = ensureTab(context, tabId)
+            rt.pageLoadLatch = latch
+            rt.webView.reload()
+            rt.tabId
         }
         latch.await(15_000L, TimeUnit.MILLISECONDS)
-        return status(context)
+        return status(context, resolvedId)
     }
 
-    fun status(context: Context): JSONObject {
+    fun status(context: Context, tabId: String? = null): JSONObject {
         return runOnMainSync {
-            val wv = ensureWebView(context)
-            val snap = mutableState.value
+            val rt = ensureTab(context, tabId)
+            val wv = rt.webView
             JSONObject().apply {
                 put("ok", true)
-                put("url", wv.url ?: snap.url)
-                put("title", wv.title ?: snap.title)
-                put("isLoading", snap.isLoading)
-                put("progress", snap.progress)
+                put("tabId", rt.tabId)
+                put("activeTabId", activeTabId)
+                put("tabCount", tabs.size)
+                put("url", wv.url ?: rt.url)
+                put("title", wv.title ?: rt.title)
+                put("isLoading", rt.isLoading)
+                put("progress", rt.progress)
                 put("canGoBack", wv.canGoBack())
                 put("canGoForward", wv.canGoForward())
-                if (!snap.lastError.isNullOrBlank()) put("lastError", snap.lastError)
+                if (!rt.lastError.isNullOrBlank()) put("lastError", rt.lastError)
             }
         }
     }

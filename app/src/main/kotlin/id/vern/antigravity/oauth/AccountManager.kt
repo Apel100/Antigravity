@@ -3,6 +3,7 @@ package id.vern.antigravity.oauth
 import android.content.Context
 import id.vern.antigravity.data.SubscriptionTierType
 import id.vern.antigravity.util.AppLogger
+import id.vern.antigravity.util.SecurePrefsHelper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -53,7 +54,13 @@ object AccountManager {
                 val email = obj.optString("email")
                 var name = obj.optString("name")
                 var picture = obj.optString("picture").takeIf { it.isNotBlank() }
-                val tokenJson = obj.optString("tokenJson")
+                var tokenJson = obj.optString("tokenJson")
+                val wasPlaintextToken = tokenJson.isNotBlank() && !SecurePrefsHelper.isEncrypted(tokenJson)
+                if (SecurePrefsHelper.isEncrypted(tokenJson)) {
+                    tokenJson = SecurePrefsHelper.decrypt(tokenJson)
+                } else if (wasPlaintextToken) {
+                    needsPersist = true
+                }
                 val tier = obj.optString("tier", "FREE")
                 val lastUsedAt = obj.optLong("lastUsedAt", System.currentTimeMillis())
 
@@ -129,7 +136,7 @@ object AccountManager {
                 obj.put("email", acc.email)
                 obj.put("name", acc.name)
                 obj.put("picture", acc.picture ?: "")
-                obj.put("tokenJson", acc.tokenJson)
+                obj.put("tokenJson", if (acc.tokenJson.isNotBlank()) SecurePrefsHelper.encrypt(acc.tokenJson) else "")
                 obj.put("tier", acc.tier)
                 obj.put("lastUsedAt", acc.lastUsedAt)
                 arr.put(obj)
@@ -137,8 +144,8 @@ object AccountManager {
             root.put("accounts", arr)
             file.parentFile?.mkdirs()
             file.writeText(root.toString(2), Charsets.UTF_8)
-            file.setReadable(true, false)
-            file.setWritable(true, false)
+            file.setReadable(true, true)
+            file.setWritable(true, true)
         } catch (e: Exception) {
             AppLogger.e("AccountManager", "Failed to persist accounts: ${e.message}")
         }

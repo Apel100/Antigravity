@@ -81,7 +81,7 @@ object ExternalFileOpener {
 
     private val EXTERNAL_BINARY_EXTENSIONS: Set<String> = setOf(
         "xlsx", "xls", "xlsm", "xlsb", "ods",
-        "docx", "doc", "pptx", "ppt", "odt", "odp", "pdf", "epub", "rtf",
+        "docx", "doc", "pptx", "ppt", "odt", "odp", "epub", "rtf",
         "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "ico",
         "mp4", "m4v", "mkv", "webm", "mov", "avi", "3gp",
         "mp3", "wav", "ogg", "m4a", "flac", "aac",

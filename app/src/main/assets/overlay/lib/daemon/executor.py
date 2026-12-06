@@ -103,6 +103,47 @@ def wake_antigravity_app():
         log(f"Cannot wake app: {e}")
 
 
+def resolve_agy_bin(prefix):
+    candidates = [
+        os.path.join(prefix, "bin", "agy"),
+        os.path.join(os.path.dirname(os.path.normpath(prefix)), "engine", "bin", "agy"),
+    ]
+    for cand in candidates:
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def extract_ai_stream_output(raw_stdout):
+    text_chunks = []
+    final_result = ""
+    for line in (raw_stdout or "").splitlines():
+        s = line.strip()
+        if not s or not s.startswith("{"):
+            continue
+        try:
+            obj = json.loads(s)
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            msg_type = obj.get("type", "")
+            if msg_type == "result" and isinstance(obj.get("result"), str):
+                final_result = obj["result"].strip()
+            elif msg_type in ("assistant", "message", "text_delta"):
+                delta = obj.get("text") or obj.get("delta") or ""
+                if isinstance(delta, str) and delta:
+                    text_chunks.append(delta)
+                msg = obj.get("message")
+                if isinstance(msg, dict):
+                    for part in msg.get("content", []) or []:
+                        if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                            text_chunks.append(part["text"])
+            elif isinstance(obj.get("response"), str):
+                final_result = obj["response"].strip()
+    combined = final_result or "".join(text_chunks).strip()
+    return combined or (raw_stdout or "").strip()
+
+
 def run_task_worker(task):
     task_id = task.get("id", "unknown")
     name = task.get("name", task_id)
@@ -111,16 +152,13 @@ def run_task_worker(task):
     project = task.get("project")
     convo_id = task.get("conversation_id")
     wake_app = task.get("wake_app", False)
+    is_ai_prompt = bool(not command and prompt)
 
     with RUNNING_LOCK:
         RUNNING_JOBS.add(task_id)
 
     log(f"Worker started for task [{name}] (ID: {task_id})")
-
-    if not command and prompt:
-        command = f"agy-notify post -t 'AI Task Trigger' -m '{prompt[:100]}'"
-
-    notify("Antigravity Daemon", f"Running task: {name}", tag=f"task_{task_id}")
+    notify("Antigravity Daemon", f"Running {'AI ' if is_ai_prompt else ''}task: {name}", tag=f"task_{task_id}")
 
     start_t = time.time()
     success = False
@@ -138,19 +176,49 @@ def run_task_worker(task):
     cwd = project if (project and os.path.isdir(project)) else home
 
     try:
-        res = subprocess.run(
-            command,
-            shell=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=task.get("timeout_sec", 600),
-            env=env,
-            cwd=cwd,
-            executable=BASH_BIN if os.path.isfile(BASH_BIN) else "/system/bin/sh"
-        )
-        success = (res.returncode == 0)
-        output = res.stdout.strip()
+        if is_ai_prompt:
+            agy_bin = resolve_agy_bin(prefix)
+            if not agy_bin:
+                raise FileNotFoundError(f"Antigravity binary not found under {prefix}/bin/agy")
+            timeout_sec = int(task.get("timeout_sec", 600))
+            args = [agy_bin, "--print", "--output-format", "stream-json", "--print-timeout", f"{max(30, timeout_sec)}s"]
+            model = task.get("model")
+            if isinstance(model, str) and model.strip():
+                args.extend(["--model", model.strip()])
+            effort = task.get("effort")
+            if isinstance(effort, str) and effort.strip():
+                args.extend(["--effort", effort.strip()])
+            args.append(prompt)
+
+            res = subprocess.run(
+                args,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=timeout_sec,
+                env=env,
+                cwd=cwd
+            )
+            success = (res.returncode == 0)
+            parsed = extract_ai_stream_output(res.stdout)
+            err_text = (res.stderr or "").strip()
+            output = parsed if parsed else err_text
+            if err_text and not success:
+                output = f"{parsed}\n[stderr]\n{err_text}".strip()
+        else:
+            res = subprocess.run(
+                command,
+                shell=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=task.get("timeout_sec", 600),
+                env=env,
+                cwd=cwd,
+                executable=BASH_BIN if os.path.isfile(BASH_BIN) else "/system/bin/sh"
+            )
+            success = (res.returncode == 0)
+            output = res.stdout.strip()
     except subprocess.TimeoutExpired:
         output = "Task timed out."
         log(f"Task [{name}] timed out.")
@@ -162,11 +230,18 @@ def run_task_worker(task):
     status_str = "Completed successfully" if success else "Failed"
     log(f"Task [{name}] {status_str} in {duration}s. Output summary: {output[:200]}")
 
-    notify(
-        f"Task {status_str}: {name}",
-        f"Finished in {duration}s. {output[:120]}",
-        tag=f"task_done_{task_id}"
-    )
+    try:
+        os.makedirs(os.path.join(CONFIG_DIR, "logs"), exist_ok=True)
+        out_file = os.path.join(CONFIG_DIR, "logs", f"task_{task_id}_last_output.txt")
+        with open(out_file, "w", encoding="utf-8") as f:
+            f.write(output)
+    except Exception:
+        pass
+
+    preview = " ".join((output or "").split())[:120]
+    notify_title = f"AI Task {status_str}: {name}" if is_ai_prompt else f"Task {status_str}: {name}"
+    notify_body = f"Finished in {duration}s. {preview}" if preview else f"Finished in {duration}s."
+    notify(notify_title, notify_body, tag=f"task_done_{task_id}")
 
     if wake_app:
         wake_antigravity_app()

@@ -41,10 +41,16 @@ data class PermissionGrantsState(
         get() = rules.count { it.action == "execute_url" }
 }
 
+data class PermissionGrantSets(
+    val allow: List<String>,
+    val ask: List<String>,
+    val deny: List<String>
+)
+
 object PermissionConfigService {
     private const val TAG = "PermissionConfig"
     private val GRANT_REGEX = Regex("^([^(]+)\\((.*)\\)$")
-    private val DEFAULT_HEADLESS_ALLOW_GRANTS = listOf(
+    private val TURBO_ALLOW_GRANTS = listOf(
         "command(*)",
         "unsandboxed(*)",
         "read_file(*)",
@@ -53,6 +59,64 @@ object PermissionConfigService {
         "execute_url(*)",
         "mcp(*)"
     )
+    private val AUTO_READONLY_GRANTS = listOf(
+        "read_file(*)",
+        "read_url(*)"
+    )
+
+    fun buildPermissionSets(
+        rules: List<PermissionRule>,
+        securityPreset: String,
+        existingAllow: List<String> = emptyList()
+    ): PermissionGrantSets {
+        val allowSet = linkedSetOf<String>()
+        val askSet = linkedSetOf<String>()
+        val denySet = linkedSetOf<String>()
+
+        val preset = securityPreset.trim()
+        when {
+            preset.startsWith("Turbo", ignoreCase = true) -> {
+                allowSet.addAll(TURBO_ALLOW_GRANTS)
+            }
+            preset.equals("Auto", ignoreCase = true) || preset.equals("Permissive", ignoreCase = true) -> {
+                allowSet.addAll(AUTO_READONLY_GRANTS)
+            }
+            else -> {
+                // Default / Request Review: do not auto-grant broad wildcard tool access.
+            }
+        }
+
+        // Preserve non-wildcard or explicitly safe existing grants without re-injecting wildcard grants in strict modes.
+        for (item in existingAllow) {
+            val trimmed = item.trim()
+            if (trimmed.isBlank()) continue
+            val isBroadWildcard = trimmed in TURBO_ALLOW_GRANTS
+            if (!isBroadWildcard || preset.startsWith("Turbo", ignoreCase = true)) {
+                allowSet.add(trimmed)
+            }
+        }
+
+        for (rule in rules) {
+            val grantStr = "${rule.action}(${rule.pattern})"
+            when (rule.mode.lowercase()) {
+                "allow" -> allowSet.add(grantStr)
+                "ask" -> askSet.add(grantStr)
+                "deny" -> denySet.add(grantStr)
+                else -> allowSet.add(grantStr)
+            }
+        }
+
+        // Explicit ask/deny rules always take precedence over allow grants.
+        allowSet.removeAll(askSet)
+        allowSet.removeAll(denySet)
+        askSet.removeAll(denySet)
+
+        return PermissionGrantSets(
+            allow = allowSet.toList(),
+            ask = askSet.toList(),
+            deny = denySet.toList()
+        )
+    }
 
     private fun getCandidateFiles(context: Context): List<File> {
         val list = mutableListOf<File>()
@@ -81,21 +145,6 @@ object PermissionConfigService {
     }
 
     fun syncSettingsJsonFiles(context: Context, state: PermissionGrantsState = PermissionGrantsState()) {
-        val allowSet = linkedSetOf<String>()
-        allowSet.addAll(DEFAULT_HEADLESS_ALLOW_GRANTS)
-        val askSet = linkedSetOf<String>()
-        val denySet = linkedSetOf<String>()
-
-        for (rule in state.rules) {
-            val grantStr = "${rule.action}(${rule.pattern})"
-            when (rule.mode.lowercase()) {
-                "allow" -> allowSet.add(grantStr)
-                "ask" -> askSet.add(grantStr)
-                "deny" -> denySet.add(grantStr)
-                else -> allowSet.add(grantStr)
-            }
-        }
-
         for (settingsFile in getCandidateSettingsFiles(context)) {
             try {
                 settingsFile.parentFile?.mkdirs()
@@ -106,23 +155,23 @@ object PermissionConfigService {
                     JSONObject()
                 }
 
+                val existingAllow = mutableListOf<String>()
                 val existingPerms = root.optJSONObject("permissions")
                 if (existingPerms != null) {
-                    val existingAllow = existingPerms.optJSONArray("allow")
-                    if (existingAllow != null) {
-                        for (i in 0 until existingAllow.length()) {
-                            val item = existingAllow.optString(i, "").trim()
-                            if (item.isNotBlank()) allowSet.add(item)
+                    val arr = existingPerms.optJSONArray("allow")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optString(i, "").trim()
+                            if (item.isNotBlank()) existingAllow.add(item)
                         }
                     }
                 }
 
-                val allowArr = JSONArray()
-                allowSet.forEach { allowArr.put(it) }
-                val askArr = JSONArray()
-                askSet.forEach { askArr.put(it) }
-                val denyArr = JSONArray()
-                denySet.forEach { denyArr.put(it) }
+                val sets = buildPermissionSets(state.rules, state.securityPreset, existingAllow)
+
+                val allowArr = JSONArray().apply { sets.allow.forEach { put(it) } }
+                val askArr = JSONArray().apply { sets.ask.forEach { put(it) } }
+                val denyArr = JSONArray().apply { sets.deny.forEach { put(it) } }
 
                 val permsObj = JSONObject().apply {
                     put("allow", allowArr)
@@ -133,14 +182,14 @@ object PermissionConfigService {
 
                 val userSettings = root.optJSONObject("userSettings") ?: JSONObject().also { root.put("userSettings", it) }
                 userSettings.put("autoExecutionPolicy", state.autoExecutionPolicy)
-                userSettings.put("enableTerminalSandbox", false)
+                userSettings.put("enableTerminalSandbox", state.enableTerminalSandbox)
                 userSettings.put("nonWorkspaceFileAccessPolicy", state.nonWorkspaceFileAccessPolicy)
                 userSettings.put("planReviewPolicy", state.planReviewPolicy)
                 userSettings.put("securityPreset", state.securityPreset)
 
                 settingsFile.writeText(root.toString(2), Charsets.UTF_8)
-                settingsFile.setReadable(true, false)
-                settingsFile.setWritable(true, false)
+                settingsFile.setReadable(true, true)
+                settingsFile.setWritable(true, true)
             } catch (e: Exception) {}
         }
     }
@@ -229,23 +278,10 @@ object PermissionConfigService {
             userSettings.put("planReviewPolicy", state.planReviewPolicy)
             userSettings.put("securityPreset", state.securityPreset)
 
-            val allowSet = linkedSetOf<String>()
-            allowSet.addAll(DEFAULT_HEADLESS_ALLOW_GRANTS)
-            val askArr = JSONArray()
-            val denyArr = JSONArray()
-
-            for (rule in state.rules) {
-                val grantStr = "${rule.action}(${rule.pattern})"
-                when (rule.mode.lowercase()) {
-                    "allow" -> allowSet.add(grantStr)
-                    "ask" -> askArr.put(grantStr)
-                    "deny" -> denyArr.put(grantStr)
-                    else -> allowSet.add(grantStr)
-                }
-            }
-
-            val allowArr = JSONArray()
-            allowSet.forEach { allowArr.put(it) }
+            val sets = buildPermissionSets(state.rules, state.securityPreset)
+            val allowArr = JSONArray().apply { sets.allow.forEach { put(it) } }
+            val askArr = JSONArray().apply { sets.ask.forEach { put(it) } }
+            val denyArr = JSONArray().apply { sets.deny.forEach { put(it) } }
 
             val grantsObj = JSONObject()
             grantsObj.put("allow", allowArr)

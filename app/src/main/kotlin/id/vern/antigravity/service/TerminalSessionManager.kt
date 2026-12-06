@@ -13,12 +13,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.OutputStream
+import java.util.concurrent.ConcurrentHashMap
 
 data class TerminalLine(
     val id: Long = System.nanoTime(),
     val text: String,
     val isError: Boolean = false,
-    val isCommand: Boolean = false
+    val isCommand: Boolean = false,
+    val rawAnsi: String = ""
 )
 
 object TerminalSessionManager {
@@ -32,10 +35,15 @@ object TerminalSessionManager {
     val currentSessionName = mutableStateOf("Session 1 (Bionic Shell)")
     var currentWorkingDir: File? = null
     val sessionBuffers = mutableMapOf<String, MutableList<TerminalLine>>()
+
     private var initialized = false
     private var activeJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.Main + Job())
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val sessionProcesses = ConcurrentHashMap<String, Process>()
+    private val sessionWriters = ConcurrentHashMap<String, OutputStream>()
+    private val cwdTrackingEnabled = mutableStateOf(true)
 
     fun initIfNeeded() {
         if (!initialized) {
@@ -56,7 +64,7 @@ object TerminalSessionManager {
         sessionNames.add(name)
         currentSessionName.value = name
         val newBuf = mutableListOf<TerminalLine>()
-        val startLine = TerminalLine(text = "[Session $nextNum (Bionic Shell)]", isCommand = true)
+        val startLine = TerminalLine(text = "[Session $nextNum (Bionic Shell) · PTY Ready]", isCommand = true)
         newBuf.add(startLine)
         sessionBuffers[name] = newBuf
         lines.clear()
@@ -108,38 +116,148 @@ object TerminalSessionManager {
         }
     }
 
-    private val ANSI_REGEX = Regex("(?:\u001B\\[[0-?]*[ -/]*[@-~]|\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)|\u001B[@-Z\\\\-_]|\r)")
-    fun cleanAnsi(text: String): String = text.replace(ANSI_REGEX, "").trimEnd('\r')
+    fun cleanAnsi(text: String): String = AnsiTerminalParser.stripAllAnsi(text)
+
+    fun hasPersistentPty(sessionName: String = currentSessionName.value): Boolean {
+        val proc = sessionProcesses[sessionName] ?: return false
+        return proc.isAlive
+    }
+
+    private fun startPersistentPtyIfNeeded(context: Context, sessionName: String, workingDir: File?): Boolean {
+        if (sessionName == AGY_SESSION_NAME) return false
+        val existing = sessionProcesses[sessionName]
+        if (existing != null && existing.isAlive && sessionWriters[sessionName] != null) return true
+
+        closePtyProcess(sessionName)
+        val proc = EngineExecutor.openPersistentShellProcess(context, workingDir ?: currentWorkingDir)
+            ?: return false
+        sessionProcesses[sessionName] = proc
+        sessionWriters[sessionName] = proc.outputStream
+
+        Thread {
+            try {
+                val reader = proc.inputStream.bufferedReader(Charsets.UTF_8)
+                val buf = StringBuilder()
+                var ch: Int
+                while (reader.read().also { ch = it } != -1) {
+                    val c = ch.toChar()
+                    if (c == '\r') {
+                        // Treat standalone CR as update/line end cleanly
+                        continue
+                    } else if (c == '\n') {
+                        val rawLine = buf.toString()
+                        buf.clear()
+                        handlePtyOutputLine(sessionName, rawLine)
+                    } else {
+                        buf.append(c)
+                    }
+                }
+                if (buf.isNotEmpty()) {
+                    handlePtyOutputLine(sessionName, buf.toString())
+                }
+            } catch (_: Exception) {
+            } finally {
+                sessionProcesses.remove(sessionName, proc)
+                sessionWriters.remove(sessionName)
+            }
+        }.apply {
+            isDaemon = true
+            name = "agy-pty-reader-$sessionName"
+            start()
+        }
+        return true
+    }
+
+    private fun handlePtyOutputLine(sessionName: String, rawLine: String) {
+        val stripped = cleanAnsi(rawLine)
+        if (stripped.startsWith("__AGY_CWD__:")) {
+            val newPath = stripped.removePrefix("__AGY_CWD__:").trim()
+            if (newPath.isNotBlank()) {
+                val dir = File(newPath)
+                if (dir.exists() && dir.isDirectory) {
+                    currentWorkingDir = dir
+                }
+            }
+            mainHandler.post {
+                if (currentSessionName.value == sessionName) {
+                    isRunning.value = false
+                }
+            }
+            return
+        }
+        if (stripped.startsWith("__AGY_DONE__:")) {
+            mainHandler.post {
+                if (currentSessionName.value == sessionName) {
+                    isRunning.value = false
+                }
+            }
+            return
+        }
+        appendLineToSession(sessionName, rawLine, isError = false, isUpdate = false)
+    }
+
+    private fun closePtyProcess(sessionName: String) {
+        runCatching { sessionWriters.remove(sessionName)?.close() }
+        runCatching { sessionProcesses.remove(sessionName)?.destroyForcibly() }
+    }
+
+    fun sendRawInput(context: Context, rawText: String): Boolean {
+        val sessionName = currentSessionName.value
+        if (sessionName == AGY_SESSION_NAME) {
+            if (EngineExecutor.isAgyRunning()) {
+                return EngineExecutor.writeToAgyStdin(rawText)
+            }
+            return false
+        }
+        if (!hasPersistentPty(sessionName)) {
+            if (!startPersistentPtyIfNeeded(context, sessionName, currentWorkingDir)) return false
+        }
+        val writer = sessionWriters[sessionName] ?: return false
+        return try {
+            synchronized(writer) {
+                writer.write(rawText.toByteArray(Charsets.UTF_8))
+                writer.flush()
+            }
+            true
+        } catch (_: Exception) {
+            closePtyProcess(sessionName)
+            false
+        }
+    }
 
     fun appendLine(text: String, isError: Boolean, isUpdate: Boolean) {
+        appendLineToSession(currentSessionName.value, text, isError, isUpdate)
+    }
+
+    fun appendLineToSession(targetSession: String, text: String, isError: Boolean, isUpdate: Boolean) {
         val clean = cleanAnsi(text)
         if (clean.isEmpty() && isUpdate) return
 
         mainHandler.post {
             try {
-                val currentName = currentSessionName.value
-                val buf = sessionBuffers.getOrPut(currentName) { mutableListOf() }
+                val buf = sessionBuffers.getOrPut(targetSession) { mutableListOf() }
+                val newItem = TerminalLine(text = clean, isError = isError, rawAnsi = text)
                 if (isUpdate) {
                     if (buf.isNotEmpty() && !buf.last().isCommand) {
-                        buf[buf.size - 1] = buf.last().copy(text = clean, isError = isError)
+                        buf[buf.size - 1] = buf.last().copy(text = clean, isError = isError, rawAnsi = text)
                     } else {
-                        buf.add(TerminalLine(text = clean, isError = isError))
+                        buf.add(newItem)
                     }
-                } else {
-                    buf.add(TerminalLine(text = clean, isError = isError))
-                }
-                if (buf.size > 2000) {
-                    buf.subList(0, buf.size - 2000).clear()
-                }
+                    if (buf.size > 50000) buf.subList(0, buf.size - 50000).clear()
 
-                if (isUpdate) {
-                    if (lines.isNotEmpty() && !lines.last().isCommand) {
-                        lines[lines.size - 1] = lines.last().copy(text = clean, isError = isError)
-                    } else {
-                        lines.add(TerminalLine(text = clean, isError = isError))
+                    if (currentSessionName.value == targetSession) {
+                        if (lines.isNotEmpty() && !lines.last().isCommand) {
+                            lines[lines.size - 1] = lines.last().copy(text = clean, isError = isError, rawAnsi = text)
+                        } else {
+                            lines.add(newItem)
+                        }
                     }
                 } else {
-                    lines.add(TerminalLine(text = clean, isError = isError))
+                    buf.add(newItem)
+                    if (buf.size > 50000) buf.subList(0, buf.size - 50000).clear()
+                    if (currentSessionName.value == targetSession) {
+                        lines.add(newItem)
+                    }
                 }
                 if (lines.size > 50000) {
                     lines.removeRange(0, lines.size - 50000)
@@ -156,9 +274,11 @@ object TerminalSessionManager {
         val clean = cleanAnsi(text)
         if (clean.isEmpty()) return
         val splitLines = clean.lines()
+        val rawLines = text.lines()
 
-        for (lineStr in splitLines) {
-            val item = TerminalLine(text = lineStr, isError = isError, isCommand = isCommand)
+        splitLines.forEachIndexed { idx, lineStr ->
+            val rawStr = rawLines.getOrElse(idx) { lineStr }
+            val item = TerminalLine(text = lineStr, isError = isError, isCommand = isCommand, rawAnsi = rawStr)
             synchronized(sessionBuffers) {
                 val buf = sessionBuffers.getOrPut(AGY_SESSION_NAME) { mutableListOf() }
                 buf.add(item)
@@ -198,6 +318,18 @@ object TerminalSessionManager {
         }
     }
 
+    fun sendLineToActiveSession(context: Context, lineText: String): Boolean {
+        val sessionName = currentSessionName.value
+        if (sessionName == AGY_SESSION_NAME) {
+            if (EngineExecutor.isAgyRunning()) {
+                appendAgyLine("> $lineText", isCommand = true)
+                return EngineExecutor.writeToAgyStdin(lineText)
+            }
+            return false
+        }
+        return sendRawInput(context, "$lineText\n")
+    }
+
     fun runCommand(context: Context, cmd: String, workingDir: File? = null, onFinished: ((Int) -> Unit)? = null): Job {
         initIfNeeded()
         val trimmed = cmd.trim()
@@ -220,19 +352,40 @@ object TerminalSessionManager {
             return Job()
         }
 
+        val effectiveSession = currentSessionName.value
         val effectiveCwd = workingDir ?: currentWorkingDir
-        lines.add(TerminalLine(text = "$ $trimmed", isCommand = true))
-        sessionBuffers[currentSessionName.value]?.add(TerminalLine(text = "$ $trimmed", isCommand = true))
+        val cmdLine = TerminalLine(text = "$ $trimmed", isCommand = true)
+        lines.add(cmdLine)
+        sessionBuffers.getOrPut(effectiveSession) { mutableListOf() }.add(cmdLine)
         history.add(trimmed)
         historyIndex.intValue = history.size
         commandInput.value = ""
-        isRunning.value = true
 
+        // If workingDir was explicitly specified (e.g., background/setup caller) or persistent PTY couldn't spawn,
+        // use tracked ForegroundNotification execution when onFinished needs exact exit code; otherwise stream via persistent PTY!
+        val usePersistentPty = onFinished == null && workingDir == null && startPersistentPtyIfNeeded(context, effectiveSession, effectiveCwd)
+        if (usePersistentPty) {
+            isRunning.value = true
+            val sent = scope.launch(Dispatchers.IO) {
+                val trackedCmd = if (cwdTrackingEnabled.value) {
+                    "$trimmed\nprintf '__AGY_CWD__:%s\\n' \"\$PWD\"\n"
+                } else {
+                    "$trimmed\n"
+                }
+                val ok = sendRawInput(context, trackedCmd)
+                if (!ok) {
+                    mainHandler.post { isRunning.value = false }
+                }
+            }
+            return sent
+        }
+
+        isRunning.value = true
         activeJob?.cancel()
         val job = scope.launch {
             val exitCode = ForegroundNotification.trackCommand(context, trimmed) {
                 EngineExecutor.executeCommandWithUpdates(context, trimmed, effectiveCwd) { line, isErr, isUpdate ->
-                    appendLine(line, isErr, isUpdate)
+                    appendLineToSession(effectiveSession, line, isErr, isUpdate)
                 }
             }
             isRunning.value = false
@@ -243,15 +396,31 @@ object TerminalSessionManager {
     }
 
     fun killCurrentProcess() {
-        if (currentSessionName.value == AGY_SESSION_NAME && EngineExecutor.isAgyRunning()) {
+        val sessionName = currentSessionName.value
+        if (sessionName == AGY_SESSION_NAME && EngineExecutor.isAgyRunning()) {
             EngineExecutor.stopUserAgyProcesses()
             appendAgyLine("^C [AGY process stopped by user]", isError = true)
             return
         }
-        if (isRunning.value) {
+        if (hasPersistentPty(sessionName)) {
+            val writer = sessionWriters[sessionName]
+            if (writer != null) {
+                runCatching {
+                    synchronized(writer) {
+                        writer.write(byteArrayOf(3)) // ETX / Ctrl+C -> SIGINT to foreground PTY process group
+                        writer.flush()
+                    }
+                }
+            }
+            val msg = TerminalLine(text = "^C", isError = true)
+            lines.add(msg)
+            sessionBuffers[sessionName]?.add(msg)
+            isRunning.value = false
+        } else if (isRunning.value) {
             activeJob?.cancel()
-            lines.add(TerminalLine(text = "^C [Process terminated by user]", isError = true))
-            sessionBuffers[currentSessionName.value]?.add(TerminalLine(text = "^C [Process terminated by user]", isError = true))
+            val msg = TerminalLine(text = "^C [Process terminated by user]", isError = true)
+            lines.add(msg)
+            sessionBuffers[sessionName]?.add(msg)
             isRunning.value = false
         }
     }
@@ -259,7 +428,9 @@ object TerminalSessionManager {
     fun isAgyActive(): Boolean = EngineExecutor.isAgyRunning()
 
     fun restartShell() {
+        val sessionName = currentSessionName.value
         killCurrentProcess()
+        closePtyProcess(sessionName)
         clear()
     }
 }

@@ -139,7 +139,7 @@ object ForegroundNotification {
         val iconRes = context.resources.getIdentifier("ic_notification", "drawable", context.packageName)
             .takeIf { it != 0 } ?: android.R.drawable.stat_notify_sync
 
-        return NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(statusText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(statusText))
@@ -150,6 +150,23 @@ object ForegroundNotification {
             .setContentIntent(pendingIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+        if (hasActiveExecutions()) {
+            val stopAgentIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_STOP_AGENT
+            }
+            val stopAgentPendingIntent = PendingIntent.getBroadcast(
+                context,
+                103,
+                stopAgentIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(
+                R.drawable.ic_action_stop,
+                "Stop Turn",
+                stopAgentPendingIntent
+            )
+        }
+        return builder
             .addAction(
                 R.drawable.ic_action_stop,
                 context.getString(R.string.notification_action_stop),

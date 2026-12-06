@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import id.vern.antigravity.R
 import id.vern.antigravity.ui.MainActivity
@@ -109,6 +110,29 @@ object AgentCompletionNotification {
             val iconRes = context.resources.getIdentifier("ic_notification", "drawable", context.packageName)
                 .takeIf { it != 0 } ?: android.R.drawable.stat_notify_chat
 
+            val replyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_QUICK_REPLY
+            }
+            val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val replyPendingIntent = PendingIntent.getBroadcast(
+                context,
+                NOTIFICATION_ID + 1,
+                replyIntent,
+                replyFlags
+            )
+            val remoteInput = RemoteInput.Builder(NotificationActionReceiver.KEY_REPLY_TEXT)
+                .setLabel("Quick reply to Antigravity...")
+                .build()
+            val replyAction = NotificationCompat.Action.Builder(
+                android.R.drawable.ic_menu_send,
+                "Reply",
+                replyPendingIntent
+            ).addRemoteInput(remoteInput).build()
+
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(iconRes)
                 .setContentTitle(title)
@@ -119,6 +143,7 @@ object AgentCompletionNotification {
                 .setDefaults(NotificationCompat.DEFAULT_ALL)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)
+                .addAction(replyAction)
 
             val safeSubText = conversationTitle?.trim()
             if (!safeSubText.isNullOrBlank() && safeSubText != "New Conversation") {
