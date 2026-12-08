@@ -94,6 +94,24 @@ object PermissionHelper {
         return false
     }
 
+    /** Opens Android App Info settings so OEM Battery Usage / Auto-launch permissions can be enabled. */
+    fun openAppDetailsSettings(context: Context, launchIntent: ((Intent) -> Unit)? = null): Boolean {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:${context.packageName}")
+        }
+        return try {
+            if (launchIntent != null) {
+                launchIntent(intent)
+            } else {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun createManageStorageIntent(context: Context): Intent {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {

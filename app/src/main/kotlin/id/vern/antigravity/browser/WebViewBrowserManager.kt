@@ -1,6 +1,7 @@
 package id.vern.antigravity.browser
 
 import android.annotation.SuppressLint
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -914,12 +915,15 @@ object WebViewBrowserManager {
                 wv.layout(0, 0, width, height)
             }
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            wv.draw(canvas)
-            FileOutputStream(targetFile).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 95, out)
+            try {
+                val canvas = Canvas(bitmap)
+                wv.draw(canvas)
+                FileOutputStream(targetFile).use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 95, out)
+                }
+            } finally {
+                bitmap.recycle()
             }
-            bitmap.recycle()
             JSONObject().apply {
                 put("ok", true)
                 put("tabId", rt.tabId)
@@ -928,6 +932,45 @@ object WebViewBrowserManager {
                 put("height", height)
                 put("url", wv.url ?: "about:blank")
                 put("title", wv.title.orEmpty())
+            }
+        }
+    }
+
+    /** Reclaims WebView caches and inactive background tabs when Android signals memory pressure. */
+    @Suppress("DEPRECATION")
+    fun trimMemory(level: Int) {
+        mainHandler.post {
+            if (tabs.isEmpty()) return@post
+            val isCritical = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+            val isLowOrHidden = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+            if (!isLowOrHidden) return@post
+
+            tabs.values.forEach { rt ->
+                runCatching { rt.webView.clearCache(false) }
+                runCatching { rt.webView.freeMemory() }
+                if (rt.tabId != activeTabId && !rt.isLoading) {
+                    runCatching { rt.webView.onPause() }
+                }
+            }
+
+            if (isCritical && hostContainer == null) {
+                val inactiveIds = tabOrder.filter { it != activeTabId }
+                for (id in inactiveIds) {
+                    val removed = tabs.remove(id)
+                    tabOrder.remove(id)
+                    if (removed != null) {
+                        runCatching {
+                            removed.webView.stopLoading()
+                            removed.webView.loadUrl("about:blank")
+                            removed.webView.destroy()
+                        }
+                    }
+                }
+                if (inactiveIds.isNotEmpty()) {
+                    publishSnapshotLocked()
+                }
             }
         }
     }

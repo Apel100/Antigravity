@@ -112,6 +112,10 @@ class CoreServerService : Service() {
         gatewayServer?.start()
 
         startBackgroundDaemon()
+        serviceScope.launch {
+            delay(2_500L)
+            AntigravityViewModel.resumeInterruptedTurnsHeadless(this@CoreServerService)
+        }
         AppLogger.d("Engine", "CoreServerService running on ports 45158 & 45161")
     }
 

@@ -5,10 +5,14 @@ import android.app.Application
 import android.content.Context
 import android.os.Process
 import android.util.Log
+import id.vern.antigravity.browser.WebViewBrowserManager
+import id.vern.antigravity.service.TurnRecoveryManager
 import id.vern.antigravity.ui.CrashHandlerActivity
+import id.vern.antigravity.viewmodel.AntigravityViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -38,7 +42,28 @@ class AntigravityApp : Application() {
         super.onCreate()
         instance = this
         setupCrashHandler()
+        if (!isCrashHandlerProcess()) {
+            applicationScope.launch {
+                TurnRecoveryManager.recordProcessExitReasons(this@AntigravityApp)
+            }
+        }
         Log.i(TAG, "Antigravity App initialized with crash handler.")
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!isCrashHandlerProcess()) {
+            WebViewBrowserManager.trimMemory(level)
+            AntigravityViewModel.onAppTrimMemory(level)
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        if (!isCrashHandlerProcess()) {
+            WebViewBrowserManager.trimMemory(TRIM_MEMORY_RUNNING_CRITICAL)
+            AntigravityViewModel.onAppTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL)
+        }
     }
 
     private fun isCrashHandlerProcess(): Boolean {

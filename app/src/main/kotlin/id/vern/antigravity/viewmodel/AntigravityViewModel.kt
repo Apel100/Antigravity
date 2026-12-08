@@ -2,6 +2,7 @@ package id.vern.antigravity.viewmodel
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.Intent
@@ -81,7 +82,10 @@ import id.vern.antigravity.oauth.AccountVerificationHelper
 import id.vern.antigravity.oauth.StoredAccount
 import id.vern.antigravity.service.CoreServerService
 import id.vern.antigravity.service.ForegroundNotification
+import id.vern.antigravity.service.NotificationActionBus
 import id.vern.antigravity.service.ProjectContextMemoryService
+import id.vern.antigravity.service.RecoveryRecord
+import id.vern.antigravity.service.TurnRecoveryManager
 import id.vern.antigravity.util.AppLogger
 import id.vern.antigravity.util.AppUpdateState
 import id.vern.antigravity.util.UpdateChecker
@@ -247,16 +251,23 @@ class AntigravityViewModel : ViewModel() {
         const val KEY_CUSTOM_API_PROTOCOL = "ag_custom_api_protocol"
         const val KEY_CUSTOM_API_MODELS_JSON = "ag_custom_api_models_json"
         const val KEY_KEEP_AWAKE_IN_BACKGROUND = "ag_keep_awake_in_background"
+        const val KEY_AUTO_RESUME_INTERRUPTED = "ag_auto_resume_interrupted"
 
         private const val EXECUTION_WAKELOCK_MS = 15 * 60 * 1000L
         private const val EXECUTION_WAKELOCK_RENEW_INTERVAL_MS = 4 * 60 * 1000L
-        private const val DISK_CHECKPOINT_MIN_INTERVAL_MS = 5_000L
-        private const val MEMORY_CHECKPOINT_INTERVAL_MS = 15_000L
+        private const val DISK_CHECKPOINT_MIN_INTERVAL_MS = 8_000L
+        private const val MEMORY_CHECKPOINT_INTERVAL_MS = 30_000L
+        private const val MAX_CACHED_IDLE_CONVERSATIONS = 3
         private const val MAX_STEP_DETAIL_CHARS = 4_096
         private const val MAX_THOUGHT_DETAIL_CHARS = 16_384
 
         @Volatile
         private var activeVmRef: java.lang.ref.WeakReference<AntigravityViewModel>? = null
+        @Volatile
+        private var cachedAppContext: Context? = null
+        @Volatile
+        private var activeHeadlessRunner: AntigravityViewModel? = null
+        private val cachedIdleConvOrder = ArrayDeque<String>()
 
         private val convIdToCliSessionId = java.util.concurrent.ConcurrentHashMap<String, String>()
         private val executionWakeLock = WakeLockHolder()
@@ -284,6 +295,63 @@ class AntigravityViewModel : ViewModel() {
         private var questionLatch: java.util.concurrent.CountDownLatch? = null
         @Volatile
         private var questionAnswers: Map<Int, String>? = null
+
+        private fun rememberIdleCachedConversation(convId: String, activeConvId: String?) {
+            synchronized(cachedIdleConvOrder) {
+                cachedIdleConvOrder.remove(convId)
+                cachedIdleConvOrder.addLast(convId)
+                while (cachedIdleConvOrder.size > MAX_CACHED_IDLE_CONVERSATIONS) {
+                    val evictId = cachedIdleConvOrder.removeFirst()
+                    val isBusy = executingConversations[evictId] == true || activeExecutionJobs[evictId]?.isActive == true
+                    if (!isBusy && evictId != activeConvId) {
+                        conversationLiveMessages.remove(evictId)
+                    }
+                }
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        fun onAppTrimMemory(level: Int) {
+            val isMemoryPressure = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+            if (!isMemoryPressure) return
+            val activeId = activeVmRef?.get()?.activeConversationId?.value
+            val keys = conversationLiveMessages.keys.toList()
+            for (convId in keys) {
+                val isBusy = executingConversations[convId] == true || activeExecutionJobs[convId]?.isActive == true
+                if (!isBusy && convId != activeId) {
+                    conversationLiveMessages.remove(convId)
+                    lastMemoryCheckpointMsByConv.remove(convId)
+                }
+            }
+            synchronized(cachedIdleConvOrder) {
+                cachedIdleConvOrder.clear()
+            }
+        }
+
+        fun resumeInterruptedTurnsHeadless(context: Context) {
+            val appContext = context.applicationContext ?: context
+            cachedAppContext = appContext
+            val activeUiVm = NotificationActionBus.get()
+            if (activeUiVm != null) {
+                if (!activeUiVm.isBooting.value) {
+                    activeUiVm.resumeInterruptedTurnsIfNeeded(appContext)
+                }
+                return
+            }
+            if (!BootstrapInstaller.isInstalled(appContext)) return
+            AntigravityApp.getApplicationScope(appContext).launch(Dispatchers.IO) {
+                val claimed = TurnRecoveryManager.claimRecoverableTurns(appContext) { convId ->
+                    executingConversations[convId] == true || activeExecutionJobs[convId]?.isActive == true
+                }
+                if (claimed.isEmpty()) return@launch
+                val runner = activeHeadlessRunner ?: AntigravityViewModel().also {
+                    activeHeadlessRunner = it
+                }
+                runner.initForHeadlessRecovery(appContext)
+                runner.dispatchClaimedRecoveries(appContext, claimed)
+            }
+        }
     }
 
     private val projectWorkspaceDelegate = ProjectWorkspaceDelegate()
@@ -309,6 +377,7 @@ class AntigravityViewModel : ViewModel() {
     val verboseThinking: StateFlow<Boolean> = settingsPreferencesDelegate.verboseThinking
     val notifyOnCompletion: StateFlow<Boolean> = settingsPreferencesDelegate.notifyOnCompletion
     val keepAwakeInBackground: StateFlow<Boolean> = settingsPreferencesDelegate.keepAwakeInBackground
+    val autoResumeInterrupted: StateFlow<Boolean> = settingsPreferencesDelegate.autoResumeInterrupted
     val conversationWidth: StateFlow<String> = settingsPreferencesDelegate.conversationWidth
     val themePreset: StateFlow<String> = settingsPreferencesDelegate.themePreset
     val customThemeBg: StateFlow<String> = settingsPreferencesDelegate.customThemeBg
@@ -431,6 +500,10 @@ class AntigravityViewModel : ViewModel() {
 
     init {
         activeVmRef = java.lang.ref.WeakReference(this)
+        attachLiveLogHandler()
+    }
+
+    private fun attachLiveLogHandler() {
         AppLogger.setHandler { tag, message, isError ->
             val entry = ExecutionLogEntry(
                 tag = tag,
@@ -758,8 +831,14 @@ class AntigravityViewModel : ViewModel() {
      * between MainActivity.onCreate and SplashScreen's bootEngine.
      */
     fun loadPreferences(context: Context, forceReload: Boolean = false) {
-        id.vern.antigravity.service.NotificationActionBus.bind(this)
+        NotificationActionBus.bind(this)
+        activeVmRef = java.lang.ref.WeakReference(this)
+        attachLiveLogHandler()
         val appContext = context.applicationContext ?: context
+        cachedAppContext = appContext
+        if (this !== activeHeadlessRunner) {
+            activeHeadlessRunner = null
+        }
         if (!hasLoadedThemePrefs || forceReload) {
             settingsPreferencesDelegate.loadPreferences(
                 context = appContext,
@@ -885,6 +964,12 @@ class AntigravityViewModel : ViewModel() {
 
     fun setKeepAwakeInBackground(context: Context, enabled: Boolean) =
         settingsPreferencesDelegate.setKeepAwakeInBackground(context, enabled, ::addLog)
+
+    fun setAutoResumeInterrupted(context: Context, enabled: Boolean) =
+        settingsPreferencesDelegate.setAutoResumeInterrupted(context, enabled, ::addLog)
+
+    fun getLastProcessExitSummary(context: Context): String? =
+        TurnRecoveryManager.getLastExitSummary(context)
 
     fun setConversationWidth(context: Context, width: String) =
         settingsPreferencesDelegate.setConversationWidth(context, width)
@@ -1505,7 +1590,6 @@ class AntigravityViewModel : ViewModel() {
     ): Long {
         val now = System.currentTimeMillis()
         if (now - lastSavedMs < minIntervalMs) return lastSavedMs
-        executionWakeLock.renewIfHeld(appContext, EXECUTION_WAKELOCK_MS)
         if (checkpointSavesInFlight.putIfAbsent(convId, true) != null) return lastSavedMs
         val snapshot = conversationLiveMessages[convId]?.toList()
         if (snapshot.isNullOrEmpty()) {
@@ -1515,6 +1599,7 @@ class AntigravityViewModel : ViewModel() {
         AntigravityApp.getApplicationScope(appContext).launch {
             try {
                 ConversationPersistence.saveMessagesForConversation(appContext, convId, snapshot)
+                TurnRecoveryManager.updateTurnProgress(appContext, convId, convIdToCliSessionId[convId])
                 val lastMemAt = lastMemoryCheckpointMsByConv[convId] ?: 0L
                 if (now - lastMemAt >= MEMORY_CHECKPOINT_INTERVAL_MS) {
                     lastMemoryCheckpointMsByConv[convId] = now
@@ -1577,6 +1662,7 @@ class AntigravityViewModel : ViewModel() {
         activeConversationId.value?.let { prevId ->
             if (mutableChatMessages.value.isNotEmpty()) {
                 conversationLiveMessages[prevId] = mutableChatMessages.value
+                rememberIdleCachedConversation(prevId, null)
             }
         }
         conversationManagerDelegate.startNewConversation(
@@ -1596,8 +1682,9 @@ class AntigravityViewModel : ViewModel() {
     }
     fun loadConversation(context: Context, summary: ConversationSummary) {
         activeConversationId.value?.let { prevId ->
-            if (mutableChatMessages.value.isNotEmpty()) {
+            if (mutableChatMessages.value.isNotEmpty() && prevId != summary.id) {
                 conversationLiveMessages[prevId] = mutableChatMessages.value
+                rememberIdleCachedConversation(prevId, summary.id)
             }
         }
         conversationManagerDelegate.loadConversation(
@@ -1898,6 +1985,58 @@ class AntigravityViewModel : ViewModel() {
             addLog("Boot", "Antigravity ready")
             mutableIsBooting.value = false
             onReady()
+            resumeInterruptedTurnsIfNeeded(context)
+        }
+    }
+
+    private fun initForHeadlessRecovery(context: Context) {
+        val appContext = context.applicationContext ?: context
+        cachedAppContext = appContext
+        settingsPreferencesDelegate.loadPreferences(
+            context = appContext,
+            onCliModelsDecoded = { mutableCliModels.value = it },
+            onWorkspaceLoaded = { projectWorkspaceDelegate.setWorkspacePathDirect(it) }
+        )
+        val loadedCliMap = ConversationPersistence.loadCliSessionMap(appContext)
+        if (loadedCliMap.isNotEmpty()) {
+            convIdToCliSessionId.putAll(loadedCliMap)
+        }
+        loadConversationHistory(appContext)
+    }
+
+    fun resumeInterruptedTurnsIfNeeded(context: Context) {
+        val appContext = context.applicationContext ?: context
+        AntigravityApp.getApplicationScope(appContext).launch(Dispatchers.IO) {
+            val claimed = TurnRecoveryManager.claimRecoverableTurns(appContext) { convId ->
+                isConversationExecuting(convId)
+            }
+            if (claimed.isEmpty()) return@launch
+            dispatchClaimedRecoveries(appContext, claimed)
+        }
+    }
+
+    private fun dispatchClaimedRecoveries(appContext: Context, records: List<RecoveryRecord>) {
+        for (rec in records) {
+            if (isConversationExecuting(rec.convId)) continue
+            if (!rec.cliSessionId.isNullOrBlank()) {
+                convIdToCliSessionId.putIfAbsent(rec.convId, rec.cliSessionId)
+            }
+            // Finalize any leftover SENDING message on disk so ProjectContextMemory triggers recovery summary cleanly.
+            val normalized = loadMessagesForConversation(appContext, rec.convId)
+            conversationLiveMessages[rec.convId] = normalized
+            if (activeConversationId.value == rec.convId) {
+                mutableChatMessages.value = normalized
+            }
+            addLog(
+                "Recovery",
+                "Auto-resuming interrupted task (conv=${rec.convId}, attempt=${rec.autoResumeCount}/${TurnRecoveryManager.MAX_AUTO_RESUME_ATTEMPTS})"
+            )
+            dispatchMessageForConversation(
+                context = appContext,
+                targetConvId = rec.convId,
+                content = "continue",
+                currentAttachments = emptyList()
+            )
         }
     }
 
@@ -3106,6 +3245,9 @@ class AntigravityViewModel : ViewModel() {
 
     private fun cleanupDeletedConversationState(convId: String) {
         stoppedByUserConversations[convId] = true
+        (cachedAppContext ?: runCatching { AntigravityApp.instance }.getOrNull())?.let {
+            TurnRecoveryManager.clearTurn(it, convId)
+        }
         immediateSteerConversations.remove(convId)
         conversationQueuedMessages.remove(convId)
         activeTurnStates.remove(convId)
@@ -3133,7 +3275,9 @@ class AntigravityViewModel : ViewModel() {
     fun stopAiExecution() {
         val targetConvId = activeConversationId.value
         addLog("Chat", "AI generation stopped by user (conv=${targetConvId ?: "all"})")
+        val appCtx = cachedAppContext ?: runCatching { AntigravityApp.instance }.getOrNull()
         if (targetConvId != null) {
+            if (appCtx != null) TurnRecoveryManager.clearTurn(appCtx, targetConvId)
             stoppedByUserConversations[targetConvId] = true
             immediateSteerConversations.remove(targetConvId)
             activeTurnStates.remove(targetConvId)
@@ -3155,6 +3299,7 @@ class AntigravityViewModel : ViewModel() {
                 }
             }
         } else {
+            if (appCtx != null) TurnRecoveryManager.clearAll(appCtx)
             executingConversations.keys.forEach { stoppedByUserConversations[it] = true }
             activeExecutionJobs.keys.forEach { stoppedByUserConversations[it] = true }
             immediateSteerConversations.clear()
@@ -3266,6 +3411,7 @@ class AntigravityViewModel : ViewModel() {
         autoTitleSeed: String? = null
     ) {
         val appContext = context.applicationContext ?: context
+        cachedAppContext = appContext
         val executionScope = AntigravityApp.getApplicationScope(appContext)
         runCatching { CoreServerService.startService(appContext) }
 
@@ -3274,6 +3420,15 @@ class AntigravityViewModel : ViewModel() {
         executingConversations[convId] = true
         val initialAssistantMsgId = UUID.randomUUID().toString()
         val isShellTurn = prompt.startsWith("!") || prompt.startsWith("$ ")
+        if (!isShellTurn) {
+            TurnRecoveryManager.markTurnStarted(
+                context = appContext,
+                convId = convId,
+                cliSessionId = convIdToCliSessionId[convId],
+                isShellCommand = false,
+                promptPreview = prompt
+            )
+        }
         val turnState = ActiveTurnState(
             currentAssistantMsgId = initialAssistantMsgId,
             currentTurnStartMs = System.currentTimeMillis(),
@@ -3525,6 +3680,7 @@ class AntigravityViewModel : ViewModel() {
                                     activeCliConvId = detectedConv
                                     convIdToCliSessionId[convId] = detectedConv
                                     ConversationPersistence.saveCliSessionId(appContext, convId, detectedConv)
+                                    TurnRecoveryManager.updateTurnProgress(appContext, convId, detectedConv)
                                     addLog("Agent", "Linked conversation session: $detectedConv")
                                 }
 
@@ -3836,7 +3992,7 @@ class AntigravityViewModel : ViewModel() {
                                                         }
                                                     }
                                                     if (state != "ACTIVE") {
-                                                        lastDiskCheckpointMs = maybeSaveExecutionCheckpoint(appContext, convId, lastDiskCheckpointMs, minIntervalMs = 2_000L)
+                                                        lastDiskCheckpointMs = maybeSaveExecutionCheckpoint(appContext, convId, lastDiskCheckpointMs)
                                                     }
                                                 }
                                             } else if (stepType == "thought" || stepType == "reasoning") {
@@ -3905,7 +4061,7 @@ class AntigravityViewModel : ViewModel() {
                                                     thoughtSeq++
                                                     activeThoughtStartMs = 0L
                                                     activeThoughtSb.clear()
-                                                    lastDiskCheckpointMs = maybeSaveExecutionCheckpoint(appContext, convId, lastDiskCheckpointMs, minIntervalMs = 3_000L)
+                                                    lastDiskCheckpointMs = maybeSaveExecutionCheckpoint(appContext, convId, lastDiskCheckpointMs)
                                                 }
                                             } else if (stepType == "agent_response") {
                                                 val respDur = stepUpdate.optDouble("duration_seconds", 0.0).toInt()
@@ -4447,10 +4603,14 @@ class AntigravityViewModel : ViewModel() {
                 wakeLockRenewJob?.cancel()
                 ForegroundNotification.endExecution(notification)
                 executionWakeLock.release()
+                TurnRecoveryManager.clearTurn(appContext, convId)
                 val wasStoppedByUser = stoppedByUserConversations.remove(convId) == true
                 immediateSteerConversations.remove(convId)
                 activeTurnStates.remove(convId, turnState)
                 executingConversations.remove(convId)
+                if (executingConversations.isEmpty() && NotificationActionBus.get() == null) {
+                    activeHeadlessRunner = null
+                }
                 val currentJob = currentCoroutineContext()[Job]
                 if (currentJob != null) {
                     activeExecutionJobs.remove(convId, currentJob)

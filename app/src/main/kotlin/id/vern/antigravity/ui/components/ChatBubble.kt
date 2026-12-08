@@ -1132,11 +1132,6 @@ fun AgentExecutionStepsView(
                 when (step.kind) {
                 AgentStepKind.THOUGHT -> {
                     var isThoughtOpen by remember(step.id, verboseThinking) { mutableStateOf(verboseThinking || !step.isCompleted) }
-                    androidx.compose.runtime.LaunchedEffect(step.id, verboseThinking, step.isCompleted) {
-                        if (verboseThinking || !step.isCompleted) {
-                            isThoughtOpen = true
-                        }
-                    }
                     val rot by animateFloatAsState(
                         targetValue = if (isThoughtOpen) 180f else 0f,
                         animationSpec = tween(durationMillis = 200),
@@ -1145,16 +1140,17 @@ fun AgentExecutionStepsView(
                     var liveStepSeconds by remember(step.id) {
                         mutableIntStateOf((step.durationSeconds ?: 1).coerceAtLeast(1))
                     }
-                    LaunchedEffect(step.id, step.isCompleted) {
-                        if (!step.isCompleted) {
+                    if (!step.isCompleted) {
+                        LaunchedEffect(step.id) {
+                            isThoughtOpen = true
                             val startMs = System.currentTimeMillis() - (liveStepSeconds * 1000L)
                             while (true) {
                                 liveStepSeconds = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(1L).toInt()
                                 delay(1000L)
                             }
-                        } else if (step.durationSeconds != null) {
-                            liveStepSeconds = step.durationSeconds
                         }
+                    } else if (step.durationSeconds != null) {
+                        liveStepSeconds = step.durationSeconds
                     }
                     val stepThoughtTitle = when {
                         !step.isCompleted -> stringResource(R.string.chat_thought_title, liveStepSeconds)

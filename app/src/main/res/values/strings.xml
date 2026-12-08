@@ -704,6 +704,11 @@
     <string name="settings_background_section_title">Background &amp; Lock-Screen</string>
     <string name="settings_keep_awake_title">Keep awake when screen is off</string>
     <string name="settings_keep_awake_desc">Keep CPU &amp; Wi-Fi awake while Core Service runs so scheduled daemon tasks, background terminals, and servers work even while idle with the screen locked. Active agent turns already stay awake automatically.</string>
-    <string name="settings_background_oem_hint">Tip: On Xiaomi, Samsung, Oppo, or Vivo devices, also allow Autostart / Unrestricted battery in App Info so tasks do not pause when locked.</string>
+    <string name="settings_background_oem_hint">Tip: On OnePlus, Xiaomi, Samsung, Oppo, or Vivo devices, also enable Allow Background Activity &amp; Auto-Launch in App Info so tasks do not get killed when locked.</string>
+    <string name="settings_auto_resume_title">Auto-resume interrupted tasks</string>
+    <string name="settings_auto_resume_desc">Automatically continue active agent tasks if Android or your device battery manager restarts the app mid-run.</string>
+    <string name="dev_btn_open_app_battery_info">Open App Battery &amp; Auto-Launch Settings</string>
+    <string name="dev_last_exit_title">Last System Process Exit</string>
+    <string name="dev_last_exit_none">No unexpected system kills recorded yet</string>
 </resources>
 

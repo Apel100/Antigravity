@@ -59,6 +59,9 @@ class SettingsPreferencesDelegate {
     private val mutableKeepAwakeInBackground = MutableStateFlow(false)
     val keepAwakeInBackground: StateFlow<Boolean> = mutableKeepAwakeInBackground.asStateFlow()
 
+    private val mutableAutoResumeInterrupted = MutableStateFlow(true)
+    val autoResumeInterrupted: StateFlow<Boolean> = mutableAutoResumeInterrupted.asStateFlow()
+
     private val mutableConversationWidth = MutableStateFlow("Default")
     val conversationWidth: StateFlow<String> = mutableConversationWidth.asStateFlow()
 
@@ -160,6 +163,8 @@ class SettingsPreferencesDelegate {
         val keepAwake = prefs.getBoolean(AntigravityViewModel.KEY_KEEP_AWAKE_IN_BACKGROUND, false)
         mutableKeepAwakeInBackground.value = keepAwake
         id.vern.antigravity.service.CoreServerService.syncKeepAwakeMode(context, keepAwake)
+        val autoResume = prefs.getBoolean(AntigravityViewModel.KEY_AUTO_RESUME_INTERRUPTED, true)
+        mutableAutoResumeInterrupted.value = autoResume
         val width = prefs.getString(AntigravityViewModel.KEY_CONVERSATION_WIDTH, "Default") ?: "Default"
         val preset = prefs.getString(AntigravityViewModel.KEY_THEME_PRESET, if (themeMode == ThemeMode.LIGHT) "Default Light" else "Default Dark") ?: "Default Dark"
         val customBg = prefs.getString(AntigravityViewModel.KEY_CUSTOM_THEME_BG, "#101010") ?: "#101010"
@@ -363,6 +368,13 @@ class SettingsPreferencesDelegate {
         prefs.edit().putBoolean(AntigravityViewModel.KEY_KEEP_AWAKE_IN_BACKGROUND, enabled).apply()
         id.vern.antigravity.service.CoreServerService.syncKeepAwakeMode(context, enabled)
         onLog("Background", "Screen-off keep-awake set to: $enabled")
+    }
+
+    fun setAutoResumeInterrupted(context: Context, enabled: Boolean, onLog: (String, String) -> Unit) {
+        mutableAutoResumeInterrupted.value = enabled
+        val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(AntigravityViewModel.KEY_AUTO_RESUME_INTERRUPTED, enabled).apply()
+        onLog("Background", "Auto-resume interrupted tasks set to: $enabled")
     }
 
     fun setConversationWidth(context: Context, width: String) {

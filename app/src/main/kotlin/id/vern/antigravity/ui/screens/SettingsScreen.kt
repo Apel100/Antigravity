@@ -982,6 +982,7 @@ fun GeneralSettingsPage(
     val queuedMode by viewModel.queuedMessagesMode.collectAsStateWithLifecycle()
     val notifyOnCompletion by viewModel.notifyOnCompletion.collectAsStateWithLifecycle()
     val keepAwakeInBackground by viewModel.keepAwakeInBackground.collectAsStateWithLifecycle()
+    val autoResumeInterrupted by viewModel.autoResumeInterrupted.collectAsStateWithLifecycle()
     val contextMemoryMode by viewModel.contextMemoryMode.collectAsStateWithLifecycle()
     val securityPreset by viewModel.securityPreset.collectAsStateWithLifecycle()
     val planReviewPolicy by viewModel.planReviewPolicy.collectAsStateWithLifecycle()
@@ -1199,6 +1200,34 @@ fun GeneralSettingsPage(
                                 Switch(
                                     checked = keepAwakeInBackground,
                                     onCheckedChange = { viewModel.setKeepAwakeInBackground(context, it) },
+                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = AntigravityBlue)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.settings_auto_resume_title),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.settings_auto_resume_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = autoResumeInterrupted,
+                                    onCheckedChange = { viewModel.setAutoResumeInterrupted(context, it) },
                                     colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = AntigravityBlue)
                                 )
                             }
@@ -4946,6 +4975,23 @@ fun DeveloperSettingsPage(
 
                     BatteryOptimizationStatusSection(context = context)
 
+                    val lastExitSummary = remember { viewModel.getLastProcessExitSummary(context) }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = stringResource(R.string.dev_last_exit_title),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = lastExitSummary ?: stringResource(R.string.dev_last_exit_none),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
                     Spacer(modifier = Modifier.height(12.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
                     Spacer(modifier = Modifier.height(12.dp))
@@ -6652,6 +6698,18 @@ private fun BatteryOptimizationStatusSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    PermissionHelper.openAppDetailsSettings(context) { intent ->
+                        batterySettingsLauncher.launch(intent)
+                    }
+                },
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(text = stringResource(R.string.dev_btn_open_app_battery_info))
+            }
         }
     }
 }

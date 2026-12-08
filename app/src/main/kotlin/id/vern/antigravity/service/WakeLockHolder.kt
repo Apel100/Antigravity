@@ -15,6 +15,20 @@ class WakeLockHolder {
         private const val TAG = "WakeLockHolder"
         private const val LOCK_TAG = "id.vern.antigravity:wakelock"
         private const val WIFI_LOCK_TAG = "id.vern.antigravity:wifilock"
+        private const val MIN_EXTENSION_DELTA_MS = 60_000L
+
+        internal fun shouldExtendWakeLock(
+            isHeld: Boolean,
+            nowElapsedMs: Long,
+            expiresAtElapsedMs: Long,
+            safeTimeoutMs: Long
+        ): Boolean {
+            if (!isHeld) return true
+            val remainingMs = expiresAtElapsedMs - nowElapsedMs
+            val requestedExpiryMs = nowElapsedMs + safeTimeoutMs
+            return remainingMs < (safeTimeoutMs / 2L) ||
+                (requestedExpiryMs - expiresAtElapsedMs) > MIN_EXTENSION_DELTA_MS
+        }
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -54,8 +68,8 @@ class WakeLockHolder {
                     }
                 }
                 wakeLock?.let { lock ->
-                    val targetExpiry = maxOf(requestedExpiry, if (lock.isHeld) expiresAtElapsedMs else 0L)
-                    if (!lock.isHeld || targetExpiry > expiresAtElapsedMs) {
+                    if (shouldExtendWakeLock(lock.isHeld, now, expiresAtElapsedMs, safeTimeoutMs)) {
+                        val targetExpiry = maxOf(requestedExpiry, if (lock.isHeld) expiresAtElapsedMs else 0L)
                         val effectiveTimeoutMs = (targetExpiry - now).coerceAtLeast(safeTimeoutMs)
                         lock.acquire(effectiveTimeoutMs)
                         expiresAtElapsedMs = now + effectiveTimeoutMs

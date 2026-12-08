@@ -57,6 +57,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 }
             }
             ACTION_STOP_AGENT -> {
+                TurnRecoveryManager.clearAll(context.applicationContext ?: context)
                 val vm = NotificationActionBus.get()
                 if (vm != null) {
                     vm.stopAiExecution()

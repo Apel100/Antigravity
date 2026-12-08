@@ -704,6 +704,11 @@
     <string name="settings_background_section_title">Latar Belakang &amp; Layar Terkunci</string>
     <string name="settings_keep_awake_title">Tetap aktif saat layar mati</string>
     <string name="settings_keep_awake_desc">Jaga CPU &amp; Wi-Fi tetap aktif saat Core Service berjalan agar tugas daemon terjadwal, terminal latar belakang, dan server tetap berjalan saat layar mati atau terkunci. Giliran agen aktif sudah otomatis tetap terjaga.</string>
-    <string name="settings_background_oem_hint">Tips: Pada perangkat Xiaomi, Samsung, Oppo, atau Vivo, aktifkan juga Autostart / Baterai Tanpa Batas di Info Aplikasi agar tugas tidak berhenti saat layar terkunci.</string>
+    <string name="settings_background_oem_hint">Tips: Pada perangkat OnePlus, Xiaomi, Samsung, Oppo, atau Vivo, aktifkan juga Izinkan Aktivitas Latar Belakang &amp; Auto-Launch di Info Aplikasi agar tugas tidak dimatikan saat terkunci.</string>
+    <string name="settings_auto_resume_title">Lanjutkan tugas terhenti otomatis</string>
+    <string name="settings_auto_resume_desc">Otomatis lanjutkan tugas agen aktif jika Android atau pengelola baterai menghentikan sementara aplikasi di tengah jalan.</string>
+    <string name="dev_btn_open_app_battery_info">Buka Pengaturan Baterai &amp; Auto-Launch Aplikasi</string>
+    <string name="dev_last_exit_title">Riwayat Penghentian Proses Sistem</string>
+    <string name="dev_last_exit_none">Belum ada penghentian paksa sistem yang tercatat</string>
 </resources>
 
