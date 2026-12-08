@@ -117,6 +117,7 @@ fun ChatBubble(
     onUndoPrompt: (ChatMessage) -> Unit = {},
     onRetryVerification: ((ChatMessage) -> Unit)? = null,
     signedInEmail: String? = null,
+    workspacePath: String? = null,
     isPinnedExecuting: Boolean = false,
     isExecuting: Boolean = false
 ) {
@@ -292,7 +293,8 @@ fun ChatBubble(
                                     textColor = MaterialTheme.colorScheme.onSurface,
                                     fontSize = 12.sp,
                                     lineHeight = 17.sp,
-                                    selectable = message.status == MessageStatus.SENT
+                                    selectable = message.status == MessageStatus.SENT,
+                                    workspacePath = workspacePath
                                 )
                             }
                         }
@@ -776,7 +778,8 @@ fun ChatBubble(
                             textColor = MaterialTheme.colorScheme.onSurface,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
-                            selectable = message.status == MessageStatus.SENT
+                            selectable = message.status == MessageStatus.SENT,
+                            workspacePath = workspacePath
                         )
 
                         Row(

@@ -1993,6 +1993,7 @@ fun ChatScreen(
                                                 viewModel.retryVerificationTurn(context, failedMsg)
                                             },
                                             signedInEmail = userEmail,
+                                            workspacePath = currentWorkspace,
                                             isExecuting = isExecuting
                                         )
                                     }
@@ -2014,6 +2015,7 @@ fun ChatScreen(
                                                 onUndoPrompt = { userMsgToUndo ->
                                                     viewModel.undoPrompt(context, userMsgToUndo)
                                                 },
+                                                workspacePath = currentWorkspace,
                                                 isPinnedExecuting = true,
                                                 isExecuting = isExecuting
                                             )
@@ -2035,6 +2037,7 @@ fun ChatScreen(
                                                 viewModel.retryVerificationTurn(context, failedMsg)
                                             },
                                             signedInEmail = userEmail,
+                                            workspacePath = currentWorkspace,
                                             isExecuting = isExecuting
                                         )
                                     }
@@ -2054,6 +2057,7 @@ fun ChatScreen(
                                                 viewModel.retryVerificationTurn(context, failedMsg)
                                             },
                                             signedInEmail = userEmail,
+                                            workspacePath = currentWorkspace,
                                             isExecuting = isExecuting
                                         )
                                     }

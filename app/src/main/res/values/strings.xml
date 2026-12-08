@@ -676,6 +676,7 @@
     <string name="file_opener_cannot_open">Cannot open: %1$s</string>
     <string name="file_opener_cannot_share">Cannot share file: %1$s</string>
     <string name="file_opener_no_app">No app available to open: %1$s</string>
+    <string name="file_opener_no_folder_app">No external file manager found for folder: %1$s</string>
     <string name="nav_drawer_toggle">Conversations &amp; Projects</string>
     <string name="nav_side_panel_toggle">Toggle workspace panel</string>
     <string name="editor_select_file_prompt">Select a file from the explorer to open in the editor</string>

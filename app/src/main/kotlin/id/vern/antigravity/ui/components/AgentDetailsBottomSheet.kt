@@ -284,7 +284,7 @@ fun AgentDetailsPanelContent(
             )
             if (fileToLoad != null) {
                 if (ExternalFileOpener.isExternalBinaryFile(fileToLoad)) {
-                    ExternalFileOpener.openFile(context, fileToLoad)
+                    ExternalFileOpener.openContainingFolder(context, fileToLoad)
                 } else {
                     viewModel.openFileInEditor(fileToLoad)
                     onSelectTab(3)
@@ -733,7 +733,7 @@ fun AgentDetailsPanelContent(
                                                 val target = if (!ws.isNullOrBlank()) File(ws, relFilePath) else File(relFilePath)
                                                 if (target.exists() && target.isFile) {
                                                     if (ExternalFileOpener.isExternalBinaryFile(target)) {
-                                                        ExternalFileOpener.openFile(context, target)
+                                                        ExternalFileOpener.openContainingFolder(context, target)
                                                     } else {
                                                         viewModel.openFileInEditor(target)
                                                         onSelectTab(3)
@@ -808,7 +808,7 @@ fun AgentDetailsPanelContent(
                                                 val target = File(art.filePath)
                                                 if (target.exists() && target.isFile) {
                                                     if (ExternalFileOpener.isExternalBinaryFile(target)) {
-                                                        ExternalFileOpener.openFile(context, target)
+                                                        ExternalFileOpener.openContainingFolder(context, target)
                                                     } else {
                                                         viewModel.openFileInEditor(target)
                                                         onSelectTab(3)

@@ -68,7 +68,7 @@ private val BULLET_REGEX = Regex("""^[-*+]\s+(.*)$""")
 private val NUM_REGEX = Regex("""^(\d+)\.\s+(.*)$""")
 private val BULLET_PREFIX_REGEX = Regex("""^[-*+]\s+""")
 private val NUM_PREFIX_REGEX = Regex("""^\d+\.\s+""")
-private val INLINE_TOKEN_REGEX = Regex("""(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))""")
+private val INLINE_TOKEN_REGEX = Regex("""(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\)|file://[^\s<>)\]]+)""")
 
 fun parseMarkdown(content: String): List<MarkdownElement> {
     val elements = mutableListOf<MarkdownElement>()
@@ -223,6 +223,23 @@ fun parseInlineMarkdown(
                     )
                     addStringAnnotation(tag = "URL", annotation = url, start = start, end = length)
                 }
+                token.startsWith("file://", ignoreCase = true) -> {
+                    val cleanUrl = token.trimEnd('.', ',', ';', ':')
+                    val trailing = token.substring(cleanUrl.length)
+                    val start = length
+                    append(cleanUrl)
+                    addStyle(
+                        SpanStyle(
+                            color = primaryColor,
+                            textDecoration = TextDecoration.Underline,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        start,
+                        length
+                    )
+                    addStringAnnotation(tag = "URL", annotation = cleanUrl, start = start, end = length)
+                    if (trailing.isNotEmpty()) append(trailing)
+                }
                 else -> {
                     append(token)
                 }
@@ -240,7 +257,8 @@ fun parseInlineMarkdown(
 fun FormattedText(
     annotatedString: AnnotatedString,
     style: TextStyle,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    workspacePath: String? = null
 ) {
     val context = LocalContext.current
     val hasLinks = remember(annotatedString) {
@@ -255,7 +273,7 @@ fun FormattedText(
             modifier = modifier,
             onClick = { offset ->
                 annotatedString.getStringAnnotations("URL", offset, offset).firstOrNull()?.let { annotation ->
-                    ExternalFileOpener.openUrlOrFile(context, annotation.item)
+                    ExternalFileOpener.openUrlOrContainingFolder(context, annotation.item, workspacePath)
                 }
             }
         )
@@ -275,7 +293,8 @@ fun MarkdownText(
     textColor: Color = MaterialTheme.colorScheme.onSurface,
     fontSize: TextUnit = 12.sp,
     lineHeight: TextUnit = 17.sp,
-    selectable: Boolean = true
+    selectable: Boolean = true,
+    workspacePath: String? = null
 ) {
     val context = LocalContext.current
     val elements = remember(markdown) { parseMarkdown(markdown) }
@@ -301,7 +320,8 @@ fun MarkdownText(
                                     color = textColor,
                                     lineHeight = (size.value * 1.35f).sp
                                 ),
-                                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                                workspacePath = workspacePath
                             )
                         }
 
@@ -352,7 +372,8 @@ fun MarkdownText(
                                         lineHeight = lineHeight,
                                         color = textColor
                                     ),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f),
+                                    workspacePath = workspacePath
                                 )
                             }
                         }
@@ -378,7 +399,8 @@ fun MarkdownText(
                                         fontSize = fontSize,
                                         lineHeight = lineHeight,
                                         color = textColor.copy(alpha = 0.85f)
-                                    )
+                                    ),
+                                    workspacePath = workspacePath
                                 )
                             }
                         }
@@ -398,7 +420,8 @@ fun MarkdownText(
                                     fontSize = fontSize,
                                     lineHeight = lineHeight,
                                     color = textColor
-                                )
+                                ),
+                                workspacePath = workspacePath
                             )
                         }
                     }

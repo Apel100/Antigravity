@@ -676,6 +676,7 @@
     <string name="file_opener_cannot_open">Tidak dapat membuka: %1$s</string>
     <string name="file_opener_cannot_share">Tidak dapat membagikan berkas: %1$s</string>
     <string name="file_opener_no_app">Tidak ada aplikasi untuk membuka: %1$s</string>
+    <string name="file_opener_no_folder_app">Tidak ada pengelola berkas eksternal untuk folder: %1$s</string>
     <string name="nav_drawer_toggle">Percakapan &amp; Project</string>
     <string name="nav_side_panel_toggle">Buka atau tutup panel workspace</string>
     <string name="editor_select_file_prompt">Pilih berkas dari penjelajah untuk dibuka di editor</string>
