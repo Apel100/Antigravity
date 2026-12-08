@@ -699,5 +699,11 @@
     <string name="dev_battery_opt_granted">Diizinkan · Terlindungi dari penghentian latar belakang</string>
     <string name="dev_battery_opt_restricted">Dioptimalkan · Sistem dapat menghentikan tugas panjang</string>
     <string name="dev_btn_allow_unrestricted">Izinkan Latar Belakang Tanpa Batas</string>
+    <string name="notification_engine_keep_awake">Antigravity · Keep-Awake Latar Belakang Aktif</string>
+    <string name="agent_done_lockscreen_body">Buka Antigravity untuk melihat detail</string>
+    <string name="settings_background_section_title">Latar Belakang &amp; Layar Terkunci</string>
+    <string name="settings_keep_awake_title">Tetap aktif saat layar mati</string>
+    <string name="settings_keep_awake_desc">Jaga CPU &amp; Wi-Fi tetap aktif saat Core Service berjalan agar tugas daemon terjadwal, terminal latar belakang, dan server tetap berjalan saat layar mati atau terkunci. Giliran agen aktif sudah otomatis tetap terjaga.</string>
+    <string name="settings_background_oem_hint">Tips: Pada perangkat Xiaomi, Samsung, Oppo, atau Vivo, aktifkan juga Autostart / Baterai Tanpa Batas di Info Aplikasi agar tugas tidak berhenti saat layar terkunci.</string>
 </resources>
 

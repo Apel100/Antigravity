@@ -11,6 +11,7 @@ import json
 import shlex
 import threading
 import subprocess
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 PREFIX = os.environ.get("PREFIX") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -194,6 +195,45 @@ def extract_ai_stream_output(raw_stdout):
     return combined or (raw_stdout or "").strip()
 
 
+def _load_gateway_token(prefix, home):
+    tok = os.environ.get("AGY_GATEWAY_TOKEN", "").strip()
+    if tok:
+        return tok
+    base_dir = os.path.dirname(os.path.normpath(prefix))
+    for candidate in (
+        os.path.join(home, ".gemini", "gateway_token"),
+        os.path.join(base_dir, ".gemini", "gateway_token"),
+    ):
+        try:
+            with open(candidate, "r", encoding="utf-8") as f:
+                val = f.read().strip()
+                if val:
+                    return val
+        except OSError:
+            pass
+    return ""
+
+
+def _call_gateway_wakelock(action, prefix, home, timeout_ms=900000):
+    payload = json.dumps({"action": action, "timeoutMs": timeout_ms}).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    token = _load_gateway_token(prefix, home)
+    if token:
+        headers["X-Agy-Token"] = token
+    req = urllib.request.Request(
+        "http://127.0.0.1:45161/wakelock",
+        data=payload,
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return bool(data.get("ok", True))
+    except Exception:
+        return False
+
+
 def run_task_worker(task):
     task_id = task.get("id", "unknown")
     name = task.get("name", task_id)
@@ -226,93 +266,107 @@ def run_task_worker(task):
 
     cwd = project if (project and os.path.isdir(project)) else home
 
-    try:
-        if is_ai_prompt:
-            cmd_prefix, lib_path, using_glibc = resolve_agy_command(prefix)
-            if not cmd_prefix:
-                raise FileNotFoundError(f"Antigravity binary not found under {base_dir}/engine/bin/agy or {prefix}/bin/agy")
-            _configure_env(env, prefix, home, base_dir, lib_path=lib_path, using_glibc_loader=using_glibc)
-            timeout_sec = int(task.get("timeout_sec", 600))
-            args = list(cmd_prefix) + ["--print", "--output-format", "stream-json", "--print-timeout", f"{max(30, timeout_sec)}s"]
-            model = task.get("model")
-            if isinstance(model, str) and model.strip():
-                args.extend(["--model", model.strip()])
-            effort = task.get("effort")
-            if isinstance(effort, str) and effort.strip():
-                args.extend(["--effort", effort.strip()])
-            args.append(prompt)
+    wakelock_acquired = _call_gateway_wakelock("acquire", prefix, home, timeout_ms=900000)
+    worker_done = threading.Event()
 
-            res = subprocess.run(
-                args,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=timeout_sec,
-                env=env,
-                cwd=cwd
-            )
-            success = (res.returncode == 0)
-            parsed = extract_ai_stream_output(res.stdout)
-            err_text = (res.stderr or "").strip()
-            output = parsed if parsed else err_text
-            if err_text and not success:
-                output = f"{parsed}\n[stderr]\n{err_text}".strip()
-        else:
-            res = subprocess.run(
-                command,
-                shell=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=task.get("timeout_sec", 600),
-                env=env,
-                cwd=cwd,
-                executable=BASH_BIN if os.path.isfile(BASH_BIN) else "/system/bin/sh"
-            )
-            success = (res.returncode == 0)
-            output = res.stdout.strip()
-    except subprocess.TimeoutExpired:
-        output = "Task timed out."
-        log(f"Task [{name}] timed out.")
-    except Exception as e:
-        output = f"Execution error: {e}"
-        log(f"Task [{name}] failed: {e}")
+    def _renew_wakelock_loop():
+        while not worker_done.wait(240) and not STOP_EVENT.is_set():
+            _call_gateway_wakelock("renew", prefix, home, timeout_ms=900000)
 
-    duration = int(time.time() - start_t)
-    status_str = "Completed successfully" if success else "Failed"
-    log(f"Task [{name}] {status_str} in {duration}s. Output summary: {output[:200]}")
+    if wakelock_acquired:
+        threading.Thread(target=_renew_wakelock_loop, daemon=True, name=f"wl_{task_id}").start()
 
     try:
-        os.makedirs(os.path.join(CONFIG_DIR, "logs"), exist_ok=True)
-        out_file = os.path.join(CONFIG_DIR, "logs", f"task_{task_id}_last_output.txt")
-        with open(out_file, "w", encoding="utf-8") as f:
-            f.write(output)
-    except Exception:
-        pass
+        try:
+            if is_ai_prompt:
+                cmd_prefix, lib_path, using_glibc = resolve_agy_command(prefix)
+                if not cmd_prefix:
+                    raise FileNotFoundError(f"Antigravity binary not found under {base_dir}/engine/bin/agy or {prefix}/bin/agy")
+                _configure_env(env, prefix, home, base_dir, lib_path=lib_path, using_glibc_loader=using_glibc)
+                timeout_sec = int(task.get("timeout_sec", 600))
+                args = list(cmd_prefix) + ["--print", "--output-format", "stream-json", "--print-timeout", f"{max(30, timeout_sec)}s"]
+                model = task.get("model")
+                if isinstance(model, str) and model.strip():
+                    args.extend(["--model", model.strip()])
+                effort = task.get("effort")
+                if isinstance(effort, str) and effort.strip():
+                    args.extend(["--effort", effort.strip()])
+                args.append(prompt)
 
-    preview = " ".join((output or "").split())[:120]
-    notify_title = f"AI Task {status_str}: {name}" if is_ai_prompt else f"Task {status_str}: {name}"
-    notify_body = f"Finished in {duration}s. {preview}" if preview else f"Finished in {duration}s."
-    notify(notify_title, notify_body, tag=f"task_done_{task_id}")
+                res = subprocess.run(
+                    args,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=timeout_sec,
+                    env=env,
+                    cwd=cwd
+                )
+                success = (res.returncode == 0)
+                parsed = extract_ai_stream_output(res.stdout)
+                err_text = (res.stderr or "").strip()
+                output = parsed if parsed else err_text
+                if err_text and not success:
+                    output = f"{parsed}\n[stderr]\n{err_text}".strip()
+            else:
+                res = subprocess.run(
+                    command,
+                    shell=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=task.get("timeout_sec", 600),
+                    env=env,
+                    cwd=cwd,
+                    executable=BASH_BIN if os.path.isfile(BASH_BIN) else "/system/bin/sh"
+                )
+                success = (res.returncode == 0)
+                output = res.stdout.strip()
+        except subprocess.TimeoutExpired:
+            output = "Task timed out."
+            log(f"Task [{name}] timed out.")
+        except Exception as e:
+            output = f"Execution error: {e}"
+            log(f"Task [{name}] failed: {e}")
 
-    if wake_app:
-        wake_antigravity_app()
+        duration = int(time.time() - start_t)
+        status_str = "Completed successfully" if success else "Failed"
+        log(f"Task [{name}] {status_str} in {duration}s. Output summary: {output[:200]}")
 
-    try:
-        all_tasks = load_tasks()
-        for t in all_tasks:
-            if t.get("id") == task_id:
-                t["last_run_status"] = "success" if success else "failed"
-                t["last_run_duration"] = duration
-                t["last_run_ts"] = time.time()
-                t["last_output"] = output[:1000]
-                break
-        save_tasks(all_tasks)
-    except Exception as e:
-        log(f"Error saving task completion status: {e}")
+        try:
+            os.makedirs(os.path.join(CONFIG_DIR, "logs"), exist_ok=True)
+            out_file = os.path.join(CONFIG_DIR, "logs", f"task_{task_id}_last_output.txt")
+            with open(out_file, "w", encoding="utf-8") as f:
+                f.write(output)
+        except Exception:
+            pass
 
-    with RUNNING_LOCK:
-        RUNNING_JOBS.discard(task_id)
+        preview = " ".join((output or "").split())[:120]
+        notify_title = f"AI Task {status_str}: {name}" if is_ai_prompt else f"Task {status_str}: {name}"
+        notify_body = f"Finished in {duration}s. {preview}" if preview else f"Finished in {duration}s."
+        notify(notify_title, notify_body, tag=f"task_done_{task_id}")
+
+        if wake_app:
+            wake_antigravity_app()
+
+        try:
+            all_tasks = load_tasks()
+            for t in all_tasks:
+                if t.get("id") == task_id:
+                    t["last_run_status"] = "success" if success else "failed"
+                    t["last_run_duration"] = duration
+                    t["last_run_ts"] = time.time()
+                    t["last_output"] = output[:1000]
+                    break
+            save_tasks(all_tasks)
+        except Exception as e:
+            log(f"Error saving task completion status: {e}")
+    finally:
+        worker_done.set()
+        if wakelock_acquired:
+            _call_gateway_wakelock("release", prefix, home)
+        with RUNNING_LOCK:
+            RUNNING_JOBS.discard(task_id)
 
 
 def execute_action_async(task):

@@ -246,8 +246,10 @@ class AntigravityViewModel : ViewModel() {
         const val KEY_CUSTOM_API_KEY = "ag_custom_api_key"
         const val KEY_CUSTOM_API_PROTOCOL = "ag_custom_api_protocol"
         const val KEY_CUSTOM_API_MODELS_JSON = "ag_custom_api_models_json"
+        const val KEY_KEEP_AWAKE_IN_BACKGROUND = "ag_keep_awake_in_background"
 
         private const val EXECUTION_WAKELOCK_MS = 15 * 60 * 1000L
+        private const val EXECUTION_WAKELOCK_RENEW_INTERVAL_MS = 4 * 60 * 1000L
         private const val DISK_CHECKPOINT_MIN_INTERVAL_MS = 5_000L
         private const val MEMORY_CHECKPOINT_INTERVAL_MS = 15_000L
         private const val MAX_STEP_DETAIL_CHARS = 4_096
@@ -306,6 +308,7 @@ class AntigravityViewModel : ViewModel() {
     val thinkingBudget: StateFlow<String> = settingsPreferencesDelegate.thinkingBudget
     val verboseThinking: StateFlow<Boolean> = settingsPreferencesDelegate.verboseThinking
     val notifyOnCompletion: StateFlow<Boolean> = settingsPreferencesDelegate.notifyOnCompletion
+    val keepAwakeInBackground: StateFlow<Boolean> = settingsPreferencesDelegate.keepAwakeInBackground
     val conversationWidth: StateFlow<String> = settingsPreferencesDelegate.conversationWidth
     val themePreset: StateFlow<String> = settingsPreferencesDelegate.themePreset
     val customThemeBg: StateFlow<String> = settingsPreferencesDelegate.customThemeBg
@@ -879,6 +882,9 @@ class AntigravityViewModel : ViewModel() {
 
     fun setNotifyOnCompletion(context: Context, enabled: Boolean) =
         settingsPreferencesDelegate.setNotifyOnCompletion(context, enabled)
+
+    fun setKeepAwakeInBackground(context: Context, enabled: Boolean) =
+        settingsPreferencesDelegate.setKeepAwakeInBackground(context, enabled, ::addLog)
 
     fun setConversationWidth(context: Context, width: String) =
         settingsPreferencesDelegate.setConversationWidth(context, width)
@@ -3304,6 +3310,7 @@ class AntigravityViewModel : ViewModel() {
         val isCustomApiTurn = !isShellTurn && CustomApiModelsService.isCustomModelId(rawSelectedCliIdSnapshot)
         val job = executionScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             executionWakeLock.acquire(appContext, EXECUTION_WAKELOCK_MS)
+            var wakeLockRenewJob: Job? = null
 
             val convProjectPath = uiVm().conversationHistory.value.firstOrNull { it.id == convId }?.projectPath?.takeIf { it.isNotBlank() }
             val currentWorkspace = convProjectPath ?: uiVm().workspacePath.value
@@ -3311,6 +3318,12 @@ class AntigravityViewModel : ViewModel() {
             val validWsDir = if (wsDir != null && wsDir.exists() && wsDir.isDirectory) wsDir else null
 
             try {
+                wakeLockRenewJob = launch {
+                    while (isActive) {
+                        delay(EXECUTION_WAKELOCK_RENEW_INTERVAL_MS)
+                        executionWakeLock.renewIfHeld(appContext, EXECUTION_WAKELOCK_MS)
+                    }
+                }
 
                 if (isShellTurn) {
                     val cmd = if (prompt.startsWith("!")) prompt.substring(1).trim() else prompt.substring(2).trim()
@@ -4431,6 +4444,7 @@ class AntigravityViewModel : ViewModel() {
                     }
                 }
             } finally {
+                wakeLockRenewJob?.cancel()
                 ForegroundNotification.endExecution(notification)
                 executionWakeLock.release()
                 val wasStoppedByUser = stoppedByUserConversations.remove(convId) == true

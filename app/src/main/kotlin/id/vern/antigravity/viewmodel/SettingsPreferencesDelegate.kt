@@ -56,6 +56,9 @@ class SettingsPreferencesDelegate {
     private val mutableNotifyOnCompletion = MutableStateFlow(true)
     val notifyOnCompletion: StateFlow<Boolean> = mutableNotifyOnCompletion.asStateFlow()
 
+    private val mutableKeepAwakeInBackground = MutableStateFlow(false)
+    val keepAwakeInBackground: StateFlow<Boolean> = mutableKeepAwakeInBackground.asStateFlow()
+
     private val mutableConversationWidth = MutableStateFlow("Default")
     val conversationWidth: StateFlow<String> = mutableConversationWidth.asStateFlow()
 
@@ -154,6 +157,9 @@ class SettingsPreferencesDelegate {
         val verbose = prefs.getBoolean(AntigravityViewModel.KEY_VERBOSE_THINKING, false)
         val notifyDone = prefs.getBoolean(AntigravityViewModel.KEY_NOTIFY_ON_COMPLETION, true)
         mutableNotifyOnCompletion.value = notifyDone
+        val keepAwake = prefs.getBoolean(AntigravityViewModel.KEY_KEEP_AWAKE_IN_BACKGROUND, false)
+        mutableKeepAwakeInBackground.value = keepAwake
+        id.vern.antigravity.service.CoreServerService.syncKeepAwakeMode(context, keepAwake)
         val width = prefs.getString(AntigravityViewModel.KEY_CONVERSATION_WIDTH, "Default") ?: "Default"
         val preset = prefs.getString(AntigravityViewModel.KEY_THEME_PRESET, if (themeMode == ThemeMode.LIGHT) "Default Light" else "Default Dark") ?: "Default Dark"
         val customBg = prefs.getString(AntigravityViewModel.KEY_CUSTOM_THEME_BG, "#101010") ?: "#101010"
@@ -349,6 +355,14 @@ class SettingsPreferencesDelegate {
         mutableNotifyOnCompletion.value = enabled
         val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(AntigravityViewModel.KEY_NOTIFY_ON_COMPLETION, enabled).apply()
+    }
+
+    fun setKeepAwakeInBackground(context: Context, enabled: Boolean, onLog: (String, String) -> Unit) {
+        mutableKeepAwakeInBackground.value = enabled
+        val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(AntigravityViewModel.KEY_KEEP_AWAKE_IN_BACKGROUND, enabled).apply()
+        id.vern.antigravity.service.CoreServerService.syncKeepAwakeMode(context, enabled)
+        onLog("Background", "Screen-off keep-awake set to: $enabled")
     }
 
     fun setConversationWidth(context: Context, width: String) {

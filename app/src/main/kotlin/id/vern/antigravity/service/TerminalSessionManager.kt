@@ -44,7 +44,25 @@ object TerminalSessionManager {
 
     private val sessionProcesses = ConcurrentHashMap<String, Process>()
     private val sessionWriters = ConcurrentHashMap<String, OutputStream>()
+    private val ptyExecutions = ConcurrentHashMap<String, ForegroundNotification.Execution>()
     private val cwdTrackingEnabled = mutableStateOf(true)
+
+    private fun beginPtyExecution(context: Context, sessionName: String, command: String) {
+        val appContext = context.applicationContext ?: context
+        runCatching { CoreServerService.startService(appContext) }
+        val execution = ForegroundNotification.beginExecution(
+            appContext.getString(R.string.notification_agent_command, command)
+        )
+        ptyExecutions.put(sessionName, execution)?.let { previous ->
+            ForegroundNotification.endExecution(previous)
+        }
+    }
+
+    private fun endPtyExecution(sessionName: String) {
+        ptyExecutions.remove(sessionName)?.let { execution ->
+            ForegroundNotification.endExecution(execution)
+        }
+    }
 
     fun initIfNeeded() {
         if (!initialized) {
@@ -172,6 +190,7 @@ object TerminalSessionManager {
                 }
             } catch (_: Exception) {
             } finally {
+                endPtyExecution(sessionName)
                 if (sessionProcesses.remove(sessionName, proc)) {
                     sessionWriters.remove(sessionName)
                 }
@@ -199,6 +218,7 @@ object TerminalSessionManager {
                     isRunning.value = false
                 }
             }
+            endPtyExecution(sessionName)
             return
         }
         if (stripped.startsWith("__AGY_DONE__:")) {
@@ -207,12 +227,14 @@ object TerminalSessionManager {
                     isRunning.value = false
                 }
             }
+            endPtyExecution(sessionName)
             return
         }
         appendLineToSession(sessionName, rawLine, isError = false, isUpdate = isUpdate)
     }
 
     private fun closePtyProcess(sessionName: String) {
+        endPtyExecution(sessionName)
         runCatching { sessionWriters.remove(sessionName)?.close() }
         runCatching { sessionProcesses.remove(sessionName)?.destroyForcibly() }
     }
@@ -390,11 +412,13 @@ object TerminalSessionManager {
         val usePersistentPty = onFinished == null && workingDir == null && startPersistentPtyIfNeeded(context, effectiveSession, effectiveCwd)
         if (usePersistentPty) {
             isRunning.value = true
+            beginPtyExecution(context, effectiveSession, trimmed)
             val sent = scope.launch(Dispatchers.IO) {
                 // Rely on bash PROMPT_COMMAND for CWD/completion markers so interactive REPLs
                 // (python3, node, ssh, etc.) never receive raw shell printf syntax in stdin.
                 val ok = sendRawInput(context, "$trimmed\n")
                 if (!ok) {
+                    endPtyExecution(effectiveSession)
                     mainHandler.post { isRunning.value = false }
                 }
             }
@@ -433,6 +457,7 @@ object TerminalSessionManager {
                     }
                 }
             }
+            endPtyExecution(sessionName)
             val msg = TerminalLine(text = "^C", isError = true)
             lines.add(msg)
             sessionBuffers[sessionName]?.add(msg)

@@ -133,6 +133,17 @@ object AgentCompletionNotification {
                 replyPendingIntent
             ).addRemoteInput(remoteInput).build()
 
+            val publicVersion = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(iconRes)
+                .setContentTitle(title)
+                .setContentText(context.getString(R.string.agent_done_lockscreen_body))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .build()
+
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(iconRes)
                 .setContentTitle(title)
@@ -140,6 +151,8 @@ object AgentCompletionNotification {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(expandedBody))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicVersion)
                 .setDefaults(NotificationCompat.DEFAULT_ALL)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)

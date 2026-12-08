@@ -36,7 +36,11 @@ class SystemGatewayServer(
     companion object {
         private const val TAG = "SystemGateway"
         private const val MAX_BODY_BYTES = 4 * 1024 * 1024
+        private const val DEFAULT_WAKELOCK_TIMEOUT_MS = 15 * 60 * 1000L
         private val tokenLock = Any()
+
+        internal fun clampWakeLockTimeoutMs(rawMs: Long): Long =
+            rawMs.coerceIn(60_000L, 1_800_000L)
 
         internal data class ParsedHttpRequest(
             val rawPath: String,
@@ -263,8 +267,10 @@ class SystemGatewayServer(
             }
             "wakelock" -> {
                 val action = json.optString("action", "status")
+                val timeoutMs = clampWakeLockTimeoutMs(json.optLong("timeoutMs", DEFAULT_WAKELOCK_TIMEOUT_MS))
                 when (action) {
-                    "acquire" -> wakeLockHolder?.acquire(context)
+                    "acquire" -> wakeLockHolder?.acquire(context, timeoutMs)
+                    "renew" -> wakeLockHolder?.renewIfHeld(context, timeoutMs)
                     "release" -> wakeLockHolder?.release()
                 }
                 result.put("held", wakeLockHolder?.isHeld == true)

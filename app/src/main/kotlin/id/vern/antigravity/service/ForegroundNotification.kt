@@ -15,6 +15,7 @@ import id.vern.antigravity.ui.MainActivity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -28,11 +29,20 @@ object ForegroundNotification {
 
     private data class ExecutionStatus(val execution: Execution, val text: String)
     private val executionStatuses = MutableStateFlow<List<ExecutionStatus>>(emptyList())
+    private val persistentKeepAwake = MutableStateFlow(false)
 
     internal fun hasActiveExecutions(): Boolean = executionStatuses.value.isNotEmpty()
 
     internal fun observeActiveExecutionState(): Flow<Boolean> =
         executionStatuses.map { it.isNotEmpty() }.distinctUntilChanged()
+
+    internal fun setKeepAwakeMode(enabled: Boolean) {
+        persistentKeepAwake.value = enabled
+    }
+
+    internal fun isKeepAwakeEnabled(): Boolean = persistentKeepAwake.value
+
+    internal fun observeKeepAwakeState(): Flow<Boolean> = persistentKeepAwake
 
     internal fun beginExecution(text: String): Execution {
         val execution = Execution(text)
@@ -53,7 +63,13 @@ object ForegroundNotification {
     }
 
     internal suspend fun observeExecution(service: Service) {
-        executionStatuses.map { it.lastOrNull()?.text }.distinctUntilChanged().collect { text ->
+        combine(executionStatuses, persistentKeepAwake) { statuses, keepAwake ->
+            statuses.lastOrNull()?.text ?: if (keepAwake) {
+                service.getString(R.string.notification_engine_keep_awake)
+            } else {
+                null
+            }
+        }.distinctUntilChanged().collect { text ->
             update(service, text)
             // Let StateFlow keep the latest status during bursts of tool events.
             delay(300)
@@ -146,7 +162,7 @@ object ForegroundNotification {
             .setSmallIcon(iconRes)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(pendingIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)

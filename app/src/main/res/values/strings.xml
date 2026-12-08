@@ -699,5 +699,11 @@
     <string name="dev_battery_opt_granted">Granted · Protected from system background kill</string>
     <string name="dev_battery_opt_restricted">Optimized · System may stop long tasks in background</string>
     <string name="dev_btn_allow_unrestricted">Allow Unrestricted Background Usage</string>
+    <string name="notification_engine_keep_awake">Antigravity · Background Keep-Awake Active</string>
+    <string name="agent_done_lockscreen_body">Open Antigravity to view details</string>
+    <string name="settings_background_section_title">Background &amp; Lock-Screen</string>
+    <string name="settings_keep_awake_title">Keep awake when screen is off</string>
+    <string name="settings_keep_awake_desc">Keep CPU &amp; Wi-Fi awake while Core Service runs so scheduled daemon tasks, background terminals, and servers work even while idle with the screen locked. Active agent turns already stay awake automatically.</string>
+    <string name="settings_background_oem_hint">Tip: On Xiaomi, Samsung, Oppo, or Vivo devices, also allow Autostart / Unrestricted battery in App Info so tasks do not pause when locked.</string>
 </resources>
 

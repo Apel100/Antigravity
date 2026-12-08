@@ -68,6 +68,32 @@ object PermissionHelper {
         }
     }
 
+    /** Launches battery-optimization exemption settings with clean fallbacks for OEM ROMs. */
+    fun openBatteryOptimizationSettings(context: Context, launchIntent: ((Intent) -> Unit)? = null): Boolean {
+        val candidates = listOf(
+            createBatteryOptimizationIntent(context),
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
+        )
+        for (intent in candidates) {
+            val launched = try {
+                if (launchIntent != null) {
+                    launchIntent(intent)
+                } else {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (launched) return true
+        }
+        return false
+    }
+
     fun createManageStorageIntent(context: Context): Intent {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {

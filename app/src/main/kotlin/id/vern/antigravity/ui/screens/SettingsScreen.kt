@@ -7,7 +7,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -982,6 +981,7 @@ fun GeneralSettingsPage(
 
     val queuedMode by viewModel.queuedMessagesMode.collectAsStateWithLifecycle()
     val notifyOnCompletion by viewModel.notifyOnCompletion.collectAsStateWithLifecycle()
+    val keepAwakeInBackground by viewModel.keepAwakeInBackground.collectAsStateWithLifecycle()
     val contextMemoryMode by viewModel.contextMemoryMode.collectAsStateWithLifecycle()
     val securityPreset by viewModel.securityPreset.collectAsStateWithLifecycle()
     val planReviewPolicy by viewModel.planReviewPolicy.collectAsStateWithLifecycle()
@@ -1171,6 +1171,46 @@ fun GeneralSettingsPage(
                                     colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = AntigravityBlue)
                                 )
                             }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    SettingsSectionTitle(title = stringResource(R.string.settings_background_section_title))
+                    SettingsCard {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.settings_keep_awake_title),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.settings_keep_awake_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = keepAwakeInBackground,
+                                    onCheckedChange = { viewModel.setKeepAwakeInBackground(context, it) },
+                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = AntigravityBlue)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            BatteryOptimizationStatusSection(
+                                context = context,
+                                showOemHint = true
+                            )
                         }
                     }
 
@@ -4904,77 +4944,7 @@ fun DeveloperSettingsPage(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    val settingsLifecycleOwner = LocalLifecycleOwner.current
-                    var isBatteryUnrestricted by remember {
-                        mutableStateOf(PermissionHelper.hasBatteryOptimizationExclusion(context))
-                    }
-                    val batterySettingsLauncher = rememberLauncherForActivityResult(
-                        contract = ActivityResultContracts.StartActivityForResult()
-                    ) {
-                        isBatteryUnrestricted = PermissionHelper.hasBatteryOptimizationExclusion(context)
-                    }
-                    DisposableEffect(settingsLifecycleOwner) {
-                        val obs = LifecycleEventObserver { _, event ->
-                            if (event == Lifecycle.Event.ON_RESUME) {
-                                isBatteryUnrestricted = PermissionHelper.hasBatteryOptimizationExclusion(context)
-                            }
-                        }
-                        settingsLifecycleOwner.lifecycle.addObserver(obs)
-                        onDispose { settingsLifecycleOwner.lifecycle.removeObserver(obs) }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.dev_battery_opt_title),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = stringResource(
-                                    if (isBatteryUnrestricted) R.string.dev_battery_opt_granted
-                                    else R.string.dev_battery_opt_restricted
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isBatteryUnrestricted) MaterialTheme.colorScheme.onSurfaceVariant else AntigravityRed
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .clip(CircleShape)
-                                .background(if (isBatteryUnrestricted) AntigravityGreen else AntigravityRed)
-                        )
-                    }
-
-                    if (!isBatteryUnrestricted) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = {
-                                try {
-                                    batterySettingsLauncher.launch(PermissionHelper.createBatteryOptimizationIntent(context))
-                                } catch (_: Exception) {
-                                    try {
-                                        batterySettingsLauncher.launch(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                                    } catch (_: Exception) {
-                                        val appSettings = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                            data = Uri.parse("package:${context.packageName}")
-                                        }
-                                        batterySettingsLauncher.launch(appSettings)
-                                    }
-                                }
-                            },
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(text = stringResource(R.string.dev_btn_allow_unrestricted))
-                        }
-                    }
+                    BatteryOptimizationStatusSection(context = context)
 
                     Spacer(modifier = Modifier.height(12.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
@@ -6602,6 +6572,86 @@ fun AboutSettingsPage(
             }
 
             Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun BatteryOptimizationStatusSection(
+    context: Context,
+    showOemHint: Boolean = false
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isBatteryUnrestricted by remember {
+        mutableStateOf(PermissionHelper.hasBatteryOptimizationExclusion(context))
+    }
+    val batterySettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        isBatteryUnrestricted = PermissionHelper.hasBatteryOptimizationExclusion(context)
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isBatteryUnrestricted = PermissionHelper.hasBatteryOptimizationExclusion(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.dev_battery_opt_title),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = stringResource(
+                        if (isBatteryUnrestricted) R.string.dev_battery_opt_granted
+                        else R.string.dev_battery_opt_restricted
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isBatteryUnrestricted) MaterialTheme.colorScheme.onSurfaceVariant else AntigravityRed
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(if (isBatteryUnrestricted) AntigravityGreen else AntigravityRed)
+            )
+        }
+
+        if (!isBatteryUnrestricted) {
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = {
+                    PermissionHelper.openBatteryOptimizationSettings(context) { intent ->
+                        batterySettingsLauncher.launch(intent)
+                    }
+                },
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(text = stringResource(R.string.dev_btn_allow_unrestricted))
+            }
+        }
+
+        if (showOemHint) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.settings_background_oem_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

@@ -11,12 +11,17 @@ import android.util.Log
 import id.vern.antigravity.R
 import id.vern.antigravity.gateway.SystemGatewayServer
 import id.vern.antigravity.util.AppLogger
+import id.vern.antigravity.viewmodel.AntigravityViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -53,6 +58,24 @@ class CoreServerService : Service() {
                 Log.w(TAG, "Failed to stop CoreServerService: ${e.message}")
             }
         }
+
+        internal fun shouldHoldServiceWakeLock(
+            hasActiveExecution: Boolean,
+            keepAwakeEnabled: Boolean
+        ): Boolean = hasActiveExecution || keepAwakeEnabled
+
+        fun readKeepAwakePreference(context: Context): Boolean {
+            val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getBoolean(AntigravityViewModel.KEY_KEEP_AWAKE_IN_BACKGROUND, false)
+        }
+
+        fun syncKeepAwakeMode(context: Context, enabled: Boolean) {
+            val appContext = context.applicationContext ?: context
+            ForegroundNotification.setKeepAwakeMode(enabled)
+            if (enabled) {
+                runCatching { startService(appContext) }
+            }
+        }
     }
 
     private val binder = LocalBinder()
@@ -67,7 +90,12 @@ class CoreServerService : Service() {
     override fun onCreate() {
         super.onCreate()
         Log.i(TAG, "Creating CoreServerService...")
-        ForegroundNotification.start(this, getString(R.string.notification_engine_active))
+        val keepAwake = readKeepAwakePreference(this)
+        ForegroundNotification.setKeepAwakeMode(keepAwake)
+        val initialStatus = getString(
+            if (keepAwake) R.string.notification_engine_keep_awake else R.string.notification_engine_active
+        )
+        ForegroundNotification.start(this, initialStatus)
         serviceScope.launch(Dispatchers.Main.immediate) {
             ForegroundNotification.observeExecution(this@CoreServerService)
         }
@@ -110,8 +138,12 @@ class CoreServerService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         // android:stopWithTask="false" keeps CoreServerService alive across recents swipe;
-        // ensure foreground state and WakeLocks remain intact while agent tasks run.
-        if (ForegroundNotification.hasActiveExecutions()) {
+        // ensure foreground state and WakeLocks remain intact while agent tasks or keep-awake run.
+        if (shouldHoldServiceWakeLock(
+                hasActiveExecution = ForegroundNotification.hasActiveExecutions(),
+                keepAwakeEnabled = ForegroundNotification.isKeepAwakeEnabled()
+            )
+        ) {
             wakeLockHolder.renewIfHeld(this, EXECUTION_WAKELOCK_MS)
         }
     }
@@ -135,13 +167,18 @@ class CoreServerService : Service() {
         serviceScope.launch {
             var executionLockHeld = false
             try {
-                ForegroundNotification.observeActiveExecutionState().collectLatest { isActive ->
-                    if (isActive) {
+                combine(
+                    ForegroundNotification.observeActiveExecutionState(),
+                    ForegroundNotification.observeKeepAwakeState()
+                ) { isActive, keepAwake ->
+                    shouldHoldServiceWakeLock(isActive, keepAwake)
+                }.distinctUntilChanged().collectLatest { shouldHold ->
+                    if (shouldHold) {
                         if (!executionLockHeld) {
                             wakeLockHolder.acquire(this@CoreServerService, EXECUTION_WAKELOCK_MS)
                             executionLockHeld = true
                         }
-                        while (true) {
+                        while (currentCoroutineContext().isActive) {
                             delay(EXECUTION_WAKELOCK_RENEW_INTERVAL_MS)
                             wakeLockHolder.renewIfHeld(this@CoreServerService, EXECUTION_WAKELOCK_MS)
                         }
