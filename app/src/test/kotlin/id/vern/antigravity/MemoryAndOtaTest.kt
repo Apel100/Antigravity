@@ -96,4 +96,25 @@ class MemoryAndOtaTest {
         assertEquals("https://github.com/Apel100/Antigravity/releases/download/v1.0.14/Antigravity-v1.0.14.apk", apkPair!!.first)
         assertEquals("Antigravity-v1.0.14.apk", apkPair.second)
     }
+
+    @Test
+    fun updateChecker_parsesAndVerifiesSha256Digest() {
+        val sampleHash = "a".repeat(64)
+        assertEquals(sampleHash, UpdateChecker.parseSha256Digest("sha256:${"A".repeat(64)}"))
+        assertEquals(sampleHash, UpdateChecker.parseSha256Digest(sampleHash))
+        assertEquals(null, UpdateChecker.parseSha256Digest("sha256:short"))
+        assertTrue(UpdateChecker.verifySha256(sampleHash, "sha256:$sampleHash"))
+        assertFalse(UpdateChecker.verifySha256("b".repeat(64), "sha256:$sampleHash"))
+        assertTrue(UpdateChecker.verifySha256(sampleHash, null))
+
+        val tmpFile = java.nio.file.Files.createTempFile("ota_sha_test", ".bin").toFile()
+        try {
+            tmpFile.writeBytes("hello".toByteArray(Charsets.UTF_8))
+            val actual = UpdateChecker.computeFileSha256(tmpFile)
+            assertEquals("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", actual)
+            assertTrue(UpdateChecker.verifySha256(actual, "sha256:$actual"))
+        } finally {
+            tmpFile.delete()
+        }
+    }
 }

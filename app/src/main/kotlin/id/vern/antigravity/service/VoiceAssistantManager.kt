@@ -195,7 +195,7 @@ object VoiceAssistantManager {
         }
         ensureTts(context) {
             val targetLocale = if (speech.any { it in '\u0980'..'\u09FF' }) {
-                Locale("bn", "BD")
+                Locale.forLanguageTag("bn-BD")
             } else {
                 Locale.getDefault()
             }

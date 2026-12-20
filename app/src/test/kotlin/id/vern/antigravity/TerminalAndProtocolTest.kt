@@ -8,6 +8,7 @@ import id.vern.antigravity.service.LspClientService
 import id.vern.antigravity.service.LspMessageFramer
 import id.vern.antigravity.service.SshServerProfile
 import id.vern.antigravity.service.SshWorkspaceService
+import id.vern.antigravity.service.TerminalSessionManager
 import id.vern.antigravity.viewmodel.GitStatusDelegate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -184,5 +185,19 @@ class TerminalAndProtocolTest {
         assertFalse(SystemGatewayServer.isSafeExternalUrl("file:///data/data/secret"))
         assertFalse(SystemGatewayServer.isSafeExternalUrl("intent://scan/#Intent;end"))
         assertFalse(SystemGatewayServer.isSafeExternalUrl("content://com.example/data"))
+    }
+
+    @Test
+    fun terminalSessionManager_supportsBufferCapAndSafeSessionClose() {
+        assertEquals(10_000, TerminalSessionManager.DEFAULT_MAX_BUFFER_LINES)
+        assertFalse(TerminalSessionManager.canCloseSession(TerminalSessionManager.AGY_SESSION_NAME))
+        assertFalse(TerminalSessionManager.canCloseSession(TerminalSessionManager.currentSessionName.value))
+
+        TerminalSessionManager.newSession()
+        val addedSession = TerminalSessionManager.currentSessionName.value
+        assertTrue(TerminalSessionManager.canCloseSession(addedSession))
+        assertTrue(TerminalSessionManager.closeSession(addedSession))
+        assertFalse(TerminalSessionManager.sessionNames.contains(addedSession))
+        assertFalse(TerminalSessionManager.canCloseSession(TerminalSessionManager.currentSessionName.value))
     }
 }

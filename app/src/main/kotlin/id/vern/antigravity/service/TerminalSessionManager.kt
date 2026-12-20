@@ -27,6 +27,10 @@ data class TerminalLine(
 
 object TerminalSessionManager {
     const val AGY_SESSION_NAME = "AGY Live"
+    const val DEFAULT_MAX_BUFFER_LINES = 10_000
+    @Volatile
+    var maxBufferLines: Int = DEFAULT_MAX_BUFFER_LINES
+        private set
     val lines = mutableStateListOf<TerminalLine>()
     val history = mutableStateListOf<String>()
     val historyIndex = mutableIntStateOf(-1)
@@ -80,9 +84,57 @@ object TerminalSessionManager {
         }
     }
 
+    fun setBufferLimit(limit: Int) {
+        val safeLimit = limit.coerceIn(1_000, 50_000)
+        maxBufferLines = safeLimit
+        synchronized(sessionBuffers) {
+            sessionBuffers.values.forEach { buf ->
+                if (buf.size > safeLimit) buf.subList(0, buf.size - safeLimit).clear()
+            }
+        }
+        mainHandler.post {
+            if (lines.size > safeLimit) {
+                lines.removeRange(0, lines.size - safeLimit)
+            }
+        }
+    }
+
+    fun canCloseSession(name: String): Boolean {
+        if (name == AGY_SESSION_NAME) return false
+        return sessionNames.count { it != AGY_SESSION_NAME } > 1
+    }
+
+    fun closeSession(name: String): Boolean {
+        if (!canCloseSession(name) || !sessionNames.contains(name)) return false
+        val wasCurrent = currentSessionName.value == name
+        closePtyProcess(name)
+        val idx = sessionNames.indexOf(name)
+        sessionNames.remove(name)
+        synchronized(sessionBuffers) {
+            sessionBuffers.remove(name)
+        }
+        if (wasCurrent) {
+            val fallback = sessionNames.getOrNull((idx - 1).coerceAtLeast(0))
+                ?: sessionNames.firstOrNull()
+                ?: "Session 1 (Bionic Shell)"
+            currentSessionName.value = fallback
+            val snapshot = synchronized(sessionBuffers) {
+                sessionBuffers.getOrPut(fallback) { mutableListOf() }.toList()
+            }
+            lines.clear()
+            lines.addAll(snapshot)
+            isRunning.value = false
+        }
+        return true
+    }
+
     fun newSession() {
         saveCurrentSessionBuffer()
-        val nextNum = sessionNames.count { it.startsWith("Session ") } + 1
+        val existingNums = sessionNames
+            .mapNotNull { Regex("""^Session (\d+)\b""").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+            .toSet()
+        var nextNum = 1
+        while (nextNum in existingNums) nextNum++
         val name = "Session $nextNum (Bionic Shell)"
         sessionNames.add(name)
         currentSessionName.value = name
@@ -298,7 +350,7 @@ object TerminalSessionManager {
                     } else {
                         buf.add(newItem)
                     }
-                    if (buf.size > 50000) buf.subList(0, buf.size - 50000).clear()
+                    if (buf.size > maxBufferLines) buf.subList(0, buf.size - maxBufferLines).clear()
                 }
                 if (isUpdate) {
                     if (currentSessionName.value == targetSession) {
@@ -313,8 +365,8 @@ object TerminalSessionManager {
                         lines.add(newItem)
                     }
                 }
-                if (lines.size > 50000) {
-                    lines.removeRange(0, lines.size - 50000)
+                if (lines.size > maxBufferLines) {
+                    lines.removeRange(0, lines.size - maxBufferLines)
                 }
             } catch (_: Exception) {}
         }
@@ -340,8 +392,8 @@ object TerminalSessionManager {
                     lines.add(l)
                     count++
                 }
-                if (lines.size > 50000) {
-                    lines.removeRange(0, lines.size - 50000)
+                if (lines.size > maxBufferLines) {
+                    lines.removeRange(0, lines.size - maxBufferLines)
                 }
                 if (!pendingAgyLines.isEmpty()) {
                     scheduleAgyFlush()
@@ -366,8 +418,8 @@ object TerminalSessionManager {
             synchronized(sessionBuffers) {
                 val buf = sessionBuffers.getOrPut(AGY_SESSION_NAME) { mutableListOf() }
                 buf.add(item)
-                if (buf.size > 50000) {
-                    buf.subList(0, buf.size - 50000).clear()
+                if (buf.size > maxBufferLines) {
+                    buf.subList(0, buf.size - maxBufferLines).clear()
                 }
             }
             if (currentSessionName.value == AGY_SESSION_NAME) {

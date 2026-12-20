@@ -1,9 +1,12 @@
 package id.vern.antigravity
 
+import id.vern.antigravity.data.ChangedFileDetail
+import id.vern.antigravity.data.TurnFileChanges
 import id.vern.antigravity.service.SearchResultCategory
 import id.vern.antigravity.service.TokenUsageTracker
 import id.vern.antigravity.service.VoiceAssistantManager
 import id.vern.antigravity.service.WorkspaceSearchService
+import id.vern.antigravity.viewmodel.ConversationPersistence
 import id.vern.antigravity.viewmodel.ConversationSummary
 import org.json.JSONArray
 import org.json.JSONObject
@@ -104,5 +107,27 @@ class TokenAndSearchTest {
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    @Test
+    fun conversationPersistence_roundTripsTurnFileChanges() {
+        val original = TurnFileChanges(
+            totalFiles = 2,
+            totalAdditions = 12,
+            totalDeletions = 4,
+            files = listOf(
+                ChangedFileDetail("Main.kt", "app/Main.kt", "M", 10, 2, "+val x = 1\n-val x = 0"),
+                ChangedFileDetail("New.kt", "app/New.kt", "A", 2, 2, "x".repeat(20_000))
+            )
+        )
+        val encoded = ConversationPersistence.encodeTurnFileChanges(original)
+        val decoded = ConversationPersistence.decodeTurnFileChanges(encoded)
+        assertNotNull(decoded)
+        assertEquals(2, decoded!!.totalFiles)
+        assertEquals(12, decoded.totalAdditions)
+        assertEquals(4, decoded.totalDeletions)
+        assertEquals(2, decoded.files.size)
+        assertEquals("Main.kt", decoded.files[0].name)
+        assertEquals(16_384, decoded.files[1].diff.length)
     }
 }

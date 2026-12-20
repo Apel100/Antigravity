@@ -426,4 +426,51 @@ object LspClientService {
             list
         }.getOrDefault(emptyList())
     }
+
+    fun closeDocument(file: File) {
+        val lang = LspMessageFramer.languageIdForExtension(file.extension) ?: return
+        val server = servers[lang] ?: return
+        val uri = toLspFileUri(file)
+        if (!server.openedUris.remove(uri)) return
+        server.uriVersions.remove(uri)
+        mutableDiagnosticsByUri.update { it - uri }
+        runCatching {
+            sendMessage(
+                server,
+                JSONObject().apply {
+                    put("jsonrpc", "2.0")
+                    put("method", "textDocument/didClose")
+                    put("params", JSONObject().apply {
+                        put("textDocument", JSONObject().put("uri", uri))
+                    })
+                }
+            )
+        }
+    }
+
+    fun shutdownAll() {
+        val snapshot = servers.values.toList()
+        servers.clear()
+        mutableDiagnosticsByUri.value = emptyMap()
+        mutableServerStatus.value = ""
+        snapshot.forEach { server ->
+            runCatching {
+                val id = nextId.getAndIncrement()
+                sendMessage(server, JSONObject().apply {
+                    put("jsonrpc", "2.0")
+                    put("id", id)
+                    put("method", "shutdown")
+                    put("params", JSONObject.NULL)
+                })
+                sendMessage(server, JSONObject().apply {
+                    put("jsonrpc", "2.0")
+                    put("method", "exit")
+                })
+            }
+            runCatching { server.process.destroyForcibly() }
+            server.pendingResponses.clear()
+            server.openedUris.clear()
+            server.uriVersions.clear()
+        }
+    }
 }

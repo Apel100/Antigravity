@@ -59,10 +59,11 @@ import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
@@ -90,7 +91,6 @@ import android.widget.Toast
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import id.vern.antigravity.ui.components.SshRemoteDialog
-import androidx.compose.material.icons.filled.VolumeOff
 import id.vern.antigravity.service.SearchResultCategory
 import id.vern.antigravity.service.VoiceAssistantManager
 import id.vern.antigravity.ui.components.CommandPaletteDialog
@@ -1519,7 +1519,7 @@ fun ChatScreen(
                     text = { Text("Fork Conversation") },
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Default.CallSplit,
+                            imageVector = Icons.AutoMirrored.Filled.CallSplit,
                             contentDescription = null,
                             modifier = Modifier.size(20.dp)
                         )
@@ -1827,7 +1827,7 @@ fun ChatScreen(
                                 ).show()
                             }) {
                                 Icon(
-                                    imageVector = if (isVoiceLoopEnabled) Icons.Default.RecordVoiceOver else Icons.Default.VolumeOff,
+                                    imageVector = if (isVoiceLoopEnabled) Icons.Default.RecordVoiceOver else Icons.AutoMirrored.Filled.VolumeOff,
                                     contentDescription = if (isVoiceLoopEnabled) "Disable Voice Loop" else "Enable Voice Loop",
                                     tint = when {
                                         isSpeakingVoice -> AntigravityGreen

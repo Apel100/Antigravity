@@ -4,6 +4,7 @@ import android.content.Context
 import android.widget.Toast
 import id.vern.antigravity.R
 import id.vern.antigravity.data.OpenTab
+import id.vern.antigravity.service.LspClientService
 import id.vern.antigravity.service.SshWorkspaceService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +53,7 @@ class EditorSessionDelegate {
     fun closeTab(tabId: String) {
         val current = mutableOpenTabs.value
         val tabToClose = current.find { it.id == tabId } ?: return
+        LspClientService.closeDocument(tabToClose.file)
         val updated = current.filter { it.id != tabId }
         mutableOpenTabs.value = updated
         if (mutableActiveTabId.value == tabId) {

@@ -34,7 +34,7 @@ fun AppUpdateDialog(
     state: AppUpdateState,
     onDismiss: () -> Unit,
     onStartDownload: (UpdateChecker.UpdateInfo) -> Unit,
-    onInstallApk: (Long) -> Unit
+    onInstallApk: (Long, String?) -> Unit
 ) {
     when (state) {
         is AppUpdateState.Available -> {
@@ -135,8 +135,33 @@ fun AppUpdateDialog(
                     Text(stringResource(R.string.update_ready_install_msg))
                 },
                 confirmButton = {
-                    Button(onClick = { onInstallApk(state.downloadId) }) {
+                    Button(onClick = { onInstallApk(state.downloadId, state.expectedSha256) }) {
                         Text(stringResource(R.string.btn_install), fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
+        is AppUpdateState.Error -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                shape = RoundedCornerShape(20.dp),
+                title = {
+                    Text(
+                        text = "Update Failed",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                text = {
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = onDismiss) {
+                        Text("OK", fontWeight = FontWeight.Bold)
                     }
                 }
             )

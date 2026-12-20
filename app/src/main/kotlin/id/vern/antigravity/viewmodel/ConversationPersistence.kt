@@ -6,9 +6,11 @@ import android.util.Log
 import id.vern.antigravity.data.AgentExecutionStep
 import id.vern.antigravity.data.AgentStepKind
 import id.vern.antigravity.data.AttachedFile
+import id.vern.antigravity.data.ChangedFileDetail
 import id.vern.antigravity.data.ChatMessage
 import id.vern.antigravity.data.MessageRole
 import id.vern.antigravity.data.MessageStatus
+import id.vern.antigravity.data.TurnFileChanges
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -20,8 +22,57 @@ object ConversationPersistence {
     private const val KEY_CONVERSATION_HISTORY = "ag_conversation_history"
     private const val KEY_LAST_ACTIVE_CONV_ID = "ag_last_active_conv_id"
     private const val KEY_CLI_SESSION_MAP = "ag_cli_session_map"
+    private const val MAX_PERSISTED_CHANGED_FILES = 30
+    private const val MAX_PERSISTED_DIFF_CHARS = 16_384
     private val cliSessionMapLock = Any()
     private val saveLocks = ConcurrentHashMap<String, Any>()
+
+    internal fun encodeTurnFileChanges(changes: TurnFileChanges): JSONObject = JSONObject().apply {
+        put("totalFiles", changes.totalFiles)
+        put("totalAdditions", changes.totalAdditions)
+        put("totalDeletions", changes.totalDeletions)
+        val filesArr = JSONArray()
+        changes.files.take(MAX_PERSISTED_CHANGED_FILES).forEach { f ->
+            filesArr.put(JSONObject().apply {
+                put("name", f.name)
+                put("relativePath", f.relativePath)
+                put("status", f.status)
+                put("additions", f.additions)
+                put("deletions", f.deletions)
+                if (f.diff.isNotEmpty()) put("diff", f.diff.take(MAX_PERSISTED_DIFF_CHARS))
+            })
+        }
+        put("files", filesArr)
+    }
+
+    internal fun decodeTurnFileChanges(obj: JSONObject?): TurnFileChanges? {
+        if (obj == null) return null
+        val files = mutableListOf<ChangedFileDetail>()
+        val arr = obj.optJSONArray("files")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val fObj = arr.optJSONObject(i) ?: continue
+                files.add(
+                    ChangedFileDetail(
+                        name = fObj.optString("name", ""),
+                        relativePath = fObj.optString("relativePath", ""),
+                        status = fObj.optString("status", "M"),
+                        additions = fObj.optInt("additions", 0),
+                        deletions = fObj.optInt("deletions", 0),
+                        diff = if (fObj.has("diff") && !fObj.isNull("diff")) fObj.optString("diff", "") else ""
+                    )
+                )
+            }
+        }
+        val totalFiles = obj.optInt("totalFiles", files.size)
+        if (totalFiles <= 0 && files.isEmpty()) return null
+        return TurnFileChanges(
+            totalFiles = totalFiles,
+            totalAdditions = obj.optInt("totalAdditions", 0),
+            totalDeletions = obj.optInt("totalDeletions", 0),
+            files = files
+        )
+    }
 
     fun loadCliSessionMap(context: Context): Map<String, String> = synchronized(cliSessionMapLock) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -172,6 +223,9 @@ object ConversationPersistence {
                         }
                         if (msg.durationText != null) put("durationText", msg.durationText)
                         if (msg.actionSummary != null) put("actionSummary", msg.actionSummary)
+                        if (msg.fileChanges != null && (msg.fileChanges.totalFiles > 0 || msg.fileChanges.files.isNotEmpty())) {
+                            put("fileChanges", encodeTurnFileChanges(msg.fileChanges))
+                        }
                         if (msg.verificationUrl != null) put("verificationUrl", msg.verificationUrl)
                         if (msg.steps.isNotEmpty()) {
                             val stepsArr = JSONArray()
@@ -286,6 +340,7 @@ object ConversationPersistence {
                         codeBlocks = codeBlocks,
                         durationText = if (obj.has("durationText") && !obj.isNull("durationText")) obj.getString("durationText") else null,
                         actionSummary = if (obj.has("actionSummary") && !obj.isNull("actionSummary")) obj.getString("actionSummary") else null,
+                        fileChanges = if (obj.has("fileChanges") && !obj.isNull("fileChanges")) decodeTurnFileChanges(obj.optJSONObject("fileChanges")) else null,
                         steps = steps,
                         verificationUrl = obj.optString("verificationUrl", "").ifBlank { null }
                     )

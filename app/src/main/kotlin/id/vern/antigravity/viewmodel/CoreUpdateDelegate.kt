@@ -56,9 +56,14 @@ object CoreUpdateDelegate {
         onProgress: (AppUpdateState) -> Unit
     ) {
         val checker = UpdateChecker(context)
-        val downloadId = checker.startDownload(info)
-        checker.trackDownloadProgress(downloadId) { state ->
-            onProgress(state)
+        try {
+            val downloadId = checker.startDownload(info)
+            checker.trackDownloadProgress(downloadId, info.expectedSha256) { state ->
+                onProgress(state)
+            }
+        } catch (e: Exception) {
+            Log.w("CoreUpdateDelegate", "Failed starting OTA download: ${e.message}")
+            onProgress(AppUpdateState.Error(e.message?.takeIf { it.isNotBlank() } ?: "Could not start update download."))
         }
     }
 

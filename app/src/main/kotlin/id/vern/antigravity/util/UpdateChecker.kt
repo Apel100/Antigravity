@@ -16,8 +16,10 @@ import androidx.core.content.FileProvider
 import id.vern.antigravity.R
 import id.vern.antigravity.ui.MainActivity
 import java.io.File
+import java.io.FileInputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -81,6 +83,43 @@ class UpdateChecker(private val context: Context) {
             val fullUrl = "https://github.com$path"
             val fileName = path.substringAfterLast('/').ifBlank { "Antigravity-$tagName.apk" }
             return Pair(fullUrl, fileName)
+        }
+
+        private val SHA256_HEX_REGEX = Regex("""^[0-9a-fA-F]{64}$""")
+
+        fun parseSha256Digest(raw: String?): String? {
+            val cleaned = raw?.trim()?.removePrefix("sha256:")?.removePrefix("SHA256:")?.trim().orEmpty()
+            return if (SHA256_HEX_REGEX.matches(cleaned)) cleaned.lowercase() else null
+        }
+
+        fun verifySha256(actualHex: String, expectedHex: String?): Boolean {
+            val expected = parseSha256Digest(expectedHex) ?: return expectedHex.isNullOrBlank()
+            return actualHex.equals(expected, ignoreCase = true)
+        }
+
+        fun computeFileSha256(file: File): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { input ->
+                val buf = ByteArray(65536)
+                var read: Int
+                while (input.read(buf).also { read = it } != -1) {
+                    md.update(buf, 0, read)
+                }
+            }
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        fun describeDownloadError(reasonCode: Int): String = when (reasonCode) {
+            DownloadManager.ERROR_CANNOT_RESUME -> "Download could not be resumed. Please try again."
+            DownloadManager.ERROR_DEVICE_NOT_FOUND -> "Storage not found. Check device storage and retry."
+            DownloadManager.ERROR_FILE_ALREADY_EXISTS -> "Update file already exists in Downloads."
+            DownloadManager.ERROR_FILE_ERROR -> "Could not save the update file to storage."
+            DownloadManager.ERROR_HTTP_DATA_ERROR -> "Network connection interrupted while downloading."
+            DownloadManager.ERROR_INSUFFICIENT_SPACE -> "Not enough free storage space to download the update."
+            DownloadManager.ERROR_TOO_MANY_REDIRECTS -> "Download server redirected too many times."
+            DownloadManager.ERROR_UNHANDLED_HTTP_CODE -> "Server returned an unexpected HTTP response."
+            in 400..599 -> "Server error (HTTP $reasonCode) while downloading update."
+            else -> "Update download failed (code $reasonCode). Check your internet connection."
         }
 
         private fun decodeHtmlSummary(encoded: String): String {
@@ -179,6 +218,7 @@ class UpdateChecker(private val context: Context) {
 
                 var downloadUrl = ""
                 var originalFileName = ""
+                var expectedSha256: String? = null
 
                 for (i in 0 until assets.length()) {
                     val asset = assets.getJSONObject(i)
@@ -188,6 +228,7 @@ class UpdateChecker(private val context: Context) {
                         if (browserDownloadUrl.isNotBlank()) {
                             downloadUrl = browserDownloadUrl
                             originalFileName = File(name).name
+                            expectedSha256 = parseSha256Digest(asset.optString("digest", ""))
                             break
                         }
                     }
@@ -204,7 +245,8 @@ class UpdateChecker(private val context: Context) {
                         version = tagName,
                         changelog = body,
                         downloadUrl = downloadUrl,
-                        fileName = finalFileName
+                        fileName = finalFileName,
+                        expectedSha256 = expectedSha256
                     )
                     showUpdateNotification(updateInfo)
                     return@withContext OtaCheckOutcome.Available(updateInfo)
@@ -351,7 +393,7 @@ class UpdateChecker(private val context: Context) {
         return dm.enqueue(request)
     }
 
-    fun installApk(downloadId: Long): Boolean {
+    fun installApk(downloadId: Long, expectedSha256: String? = null): Boolean {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (!context.packageManager.canRequestPackageInstalls()) {
@@ -366,6 +408,7 @@ class UpdateChecker(private val context: Context) {
 
             val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             var contentUri: Uri? = null
+            var resolvedFile: File? = null
 
             try {
                 val query = DownloadManager.Query().setFilterById(downloadId)
@@ -386,6 +429,7 @@ class UpdateChecker(private val context: Context) {
                         File(localUriString)
                     }
                     if (file.exists() && file.length() > 0) {
+                        resolvedFile = file
                         contentUri = FileProvider.getUriForFile(
                             context,
                             "${context.packageName}.fileprovider",
@@ -395,6 +439,30 @@ class UpdateChecker(private val context: Context) {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed resolving FileProvider URI: ${e.message}")
+            }
+
+            if (!expectedSha256.isNullOrBlank()) {
+                val fileToCheck = resolvedFile
+                if (fileToCheck == null) {
+                    Log.e(TAG, "APK integrity verification failed: downloaded file path unavailable")
+                    android.widget.Toast.makeText(
+                        context,
+                        "Update verification failed: downloaded file not found.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    return false
+                }
+                val actualHash = computeFileSha256(fileToCheck)
+                if (!verifySha256(actualHash, expectedSha256)) {
+                    Log.e(TAG, "APK SHA-256 mismatch! Expected=$expectedSha256 actual=$actualHash")
+                    runCatching { fileToCheck.delete() }
+                    android.widget.Toast.makeText(
+                        context,
+                        "Update file verification failed (checksum mismatch). Please download again.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    return false
+                }
             }
 
             if (contentUri == null) {
@@ -418,29 +486,35 @@ class UpdateChecker(private val context: Context) {
         }
     }
 
-    suspend fun trackDownloadProgress(downloadId: Long, onState: (AppUpdateState) -> Unit) {
+    suspend fun trackDownloadProgress(
+        downloadId: Long,
+        expectedSha256: String? = null,
+        onState: (AppUpdateState) -> Unit
+    ) {
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         var downloading = true
         while (downloading) {
             val cursor = dm.query(DownloadManager.Query().setFilterById(downloadId))
             if (cursor == null) {
-                onState(AppUpdateState.Idle)
+                onState(AppUpdateState.Error("Download manager unavailable."))
                 downloading = false
             } else {
                 cursor.use { c ->
                     if (!c.moveToFirst()) {
-                        onState(AppUpdateState.Idle)
+                        onState(AppUpdateState.Error("Download was cancelled or removed."))
                         downloading = false
                     } else {
                         val statusIdx = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
                         val status = if (statusIdx >= 0) c.getInt(statusIdx) else DownloadManager.STATUS_FAILED
                         when (status) {
                             DownloadManager.STATUS_SUCCESSFUL -> {
-                                onState(AppUpdateState.ReadyToInstall(downloadId))
+                                onState(AppUpdateState.ReadyToInstall(downloadId, expectedSha256))
                                 downloading = false
                             }
                             DownloadManager.STATUS_FAILED -> {
-                                onState(AppUpdateState.Idle)
+                                val reasonIdx = c.getColumnIndex(DownloadManager.COLUMN_REASON)
+                                val reason = if (reasonIdx >= 0) c.getInt(reasonIdx) else DownloadManager.ERROR_UNKNOWN
+                                onState(AppUpdateState.Error(describeDownloadError(reason)))
                                 downloading = false
                             }
                             else -> {
@@ -467,7 +541,8 @@ class UpdateChecker(private val context: Context) {
         val version: String,
         val changelog: String,
         val downloadUrl: String,
-        val fileName: String = ""
+        val fileName: String = "",
+        val expectedSha256: String? = null
     )
 }
 
@@ -475,7 +550,8 @@ sealed class AppUpdateState {
     object Idle : AppUpdateState()
     data class Available(val info: UpdateChecker.UpdateInfo) : AppUpdateState()
     data class Downloading(val progress: Int) : AppUpdateState()
-    data class ReadyToInstall(val downloadId: Long) : AppUpdateState()
+    data class ReadyToInstall(val downloadId: Long, val expectedSha256: String? = null) : AppUpdateState()
+    data class Error(val message: String) : AppUpdateState()
 }
 
 typealias OtaState = AppUpdateState

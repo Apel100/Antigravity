@@ -168,6 +168,7 @@ class CoreServerService : Service() {
             start()
         }
         gatewayServer?.stop()
+        LspClientService.shutdownAll()
         wakeLockHolder.release(force = true)
         AppLogger.d("Engine", "CoreServerService stopped")
         super.onDestroy()

@@ -117,8 +117,8 @@ class MainActivity : ComponentActivity() {
                     state = otaState,
                     onDismiss = { viewModel.dismissOtaUpdate() },
                     onStartDownload = { info -> viewModel.startOtaDownload(this@MainActivity, info) },
-                    onInstallApk = { downloadId ->
-                        if (UpdateChecker(this@MainActivity).installApk(downloadId)) {
+                    onInstallApk = { downloadId, expectedSha256 ->
+                        if (UpdateChecker(this@MainActivity).installApk(downloadId, expectedSha256)) {
                             viewModel.dismissOtaUpdate()
                         }
                     }

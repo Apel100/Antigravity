@@ -34,6 +34,7 @@ data class McpDiscoveredTool(
 object McpClientManager {
 
     private val nextRpcId = AtomicInteger(1)
+    private val httpSessions = java.util.concurrent.ConcurrentHashMap<String, String>()
     private const val LIST_TIMEOUT_MS = 12_000L
     private const val CALL_TIMEOUT_MS = 45_000L
 
@@ -249,41 +250,72 @@ object McpClientManager {
         server: McpServerItem,
         method: String,
         params: JSONObject,
-        timeoutMs: Int
+        timeoutMs: Int,
+        allowSessionRetry: Boolean = true
     ): JSONObject? {
-        var sessionId: String? = null
-        // Optional lightweight initialize for stateful HTTP MCP servers
-        runCatching {
-            val initId = nextRpcId.getAndIncrement()
-            val (hdrSession, _) = postJsonRpcHttp(
-                urlStr = server.url,
-                headers = server.headers,
-                body = buildRpcEnvelope(
-                    id = initId,
-                    method = "initialize",
-                    params = JSONObject().apply {
-                        put("protocolVersion", "2024-11-05")
-                        put("capabilities", JSONObject())
-                        put("clientInfo", JSONObject().apply {
-                            put("name", "Antigravity-Android")
-                            put("version", "1.0")
-                        })
-                    }
-                ),
-                sessionId = null,
-                timeoutMs = timeoutMs
-            )
-            sessionId = hdrSession
+        val cacheKey = server.url.trim()
+        var sessionId: String? = httpSessions[cacheKey]
+        if (sessionId == null) {
+            runCatching {
+                val initId = nextRpcId.getAndIncrement()
+                val (hdrSession, _) = postJsonRpcHttp(
+                    urlStr = server.url,
+                    headers = server.headers,
+                    body = buildRpcEnvelope(
+                        id = initId,
+                        method = "initialize",
+                        params = JSONObject().apply {
+                            put("protocolVersion", "2024-11-05")
+                            put("capabilities", JSONObject())
+                            put("clientInfo", JSONObject().apply {
+                                put("name", "Antigravity-Android")
+                                put("version", "1.0")
+                            })
+                        }
+                    ),
+                    sessionId = null,
+                    timeoutMs = timeoutMs
+                )
+                if (!hdrSession.isNullOrBlank()) {
+                    sessionId = hdrSession
+                    httpSessions[cacheKey] = hdrSession
+                }
+                // Notify stateful MCP servers that initialization finished.
+                runCatching {
+                    postJsonRpcHttp(
+                        urlStr = server.url,
+                        headers = server.headers,
+                        body = JSONObject().apply {
+                            put("jsonrpc", "2.0")
+                            put("method", "notifications/initialized")
+                        }.toString(),
+                        sessionId = sessionId,
+                        timeoutMs = minOf(timeoutMs, 5_000)
+                    )
+                }
+            }
         }
 
         val reqId = nextRpcId.getAndIncrement()
-        val (_, rawBody) = postJsonRpcHttp(
-            urlStr = server.url,
-            headers = server.headers,
-            body = buildRpcEnvelope(reqId, method, params),
-            sessionId = sessionId,
-            timeoutMs = timeoutMs
-        )
+        val (respSession, rawBody) = try {
+            postJsonRpcHttp(
+                urlStr = server.url,
+                headers = server.headers,
+                body = buildRpcEnvelope(reqId, method, params),
+                sessionId = sessionId,
+                timeoutMs = timeoutMs
+            )
+        } catch (e: Exception) {
+            if (allowSessionRetry && sessionId != null && e.message?.contains("404") == true) {
+                // Cached session expired on server; clear and retry once with fresh initialize.
+                httpSessions.remove(cacheKey)
+                return executeHttpRpc(server, method, params, timeoutMs, allowSessionRetry = false)
+            }
+            throw e
+        }
+        if (!respSession.isNullOrBlank()) {
+            httpSessions[cacheKey] = respSession
+        }
         return parseJsonRpcResponseFromStream(rawBody, reqId)
     }
 

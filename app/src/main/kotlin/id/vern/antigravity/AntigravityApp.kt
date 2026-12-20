@@ -2,6 +2,7 @@ package id.vern.antigravity
 
 import android.app.ActivityManager
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Process
 import android.util.Log
@@ -61,8 +62,8 @@ class AntigravityApp : Application() {
     override fun onLowMemory() {
         super.onLowMemory()
         if (!isCrashHandlerProcess()) {
-            WebViewBrowserManager.trimMemory(TRIM_MEMORY_RUNNING_CRITICAL)
-            AntigravityViewModel.onAppTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL)
+            WebViewBrowserManager.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+            AntigravityViewModel.onAppTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
         }
     }
 

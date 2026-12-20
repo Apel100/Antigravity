@@ -48,13 +48,14 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
+import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
@@ -74,7 +75,6 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Upload
 import id.vern.antigravity.ui.theme.AntigravityAmber
 import id.vern.antigravity.viewmodel.GitStatusDelegate
@@ -1308,7 +1308,7 @@ fun AgentDetailsPanelContent(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                 ) {
-                                    Icon(Icons.Default.CallSplit, contentDescription = null, modifier = Modifier.size(13.dp), tint = AntigravityBlue)
+                                    Icon(Icons.AutoMirrored.Filled.CallSplit, contentDescription = null, modifier = Modifier.size(13.dp), tint = AntigravityBlue)
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = gitCurrentBranch.ifBlank { "Branches" },
@@ -1517,7 +1517,7 @@ fun AgentDetailsPanelContent(
                                                         onClick = { fileToDiscard = file },
                                                         modifier = Modifier.size(28.dp)
                                                     ) {
-                                                        Icon(Icons.Default.Undo, contentDescription = "Discard changes", tint = AntigravityRed, modifier = Modifier.size(15.dp))
+                                                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Discard changes", tint = AntigravityRed, modifier = Modifier.size(15.dp))
                                                     }
                                                     Icon(
                                                         imageVector = if (itemExpanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -1792,6 +1792,7 @@ fun AgentDetailsPanelContent(
                                         TerminalSessionManager.sessionNames.forEach { sName ->
                                             val isAgy = sName == TerminalSessionManager.AGY_SESSION_NAME
                                             val isSelected = sName == TerminalSessionManager.currentSessionName.value
+                                            val canClose = TerminalSessionManager.canCloseSession(sName)
                                             DropdownMenuItem(
                                                 text = {
                                                     Text(
@@ -1817,6 +1818,21 @@ fun AgentDetailsPanelContent(
                                                         )
                                                     }
                                                 },
+                                                trailingIcon = if (canClose) {
+                                                    {
+                                                        IconButton(
+                                                            onClick = { TerminalSessionManager.closeSession(sName) },
+                                                            modifier = Modifier.size(24.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Clear,
+                                                                contentDescription = "Close session",
+                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                } else null,
                                                 onClick = {
                                                     TerminalSessionManager.switchSession(sName)
                                                     showTerminalSessionsMenu = false
