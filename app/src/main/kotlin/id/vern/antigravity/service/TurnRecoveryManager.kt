@@ -53,7 +53,7 @@ object TurnRecoveryManager {
         if (record.convId.isBlank() || record.isShellCommand || isExecuting) return false
         if (record.autoResumeCount >= maxAttempts) return false
         val ageMs = nowMs - record.updatedAtMs
-        return ageMs in 0L..maxAgeMs
+        return ageMs in -60_000L..maxAgeMs
     }
 
     internal fun exitReasonName(reason: Int): String = when (reason) {

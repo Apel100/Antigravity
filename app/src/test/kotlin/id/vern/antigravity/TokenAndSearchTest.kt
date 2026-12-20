@@ -48,6 +48,12 @@ class TokenAndSearchTest {
         assertEquals(75, aParsed.totalTokens)
 
         assertNull(TokenUsageTracker.parseUsageJson(JSONObject("""{"status":"ok"}""")))
+
+        val fallbackZero = JSONObject("""{"usage":{"prompt_tokens":0,"input_tokens":140,"completion_tokens":35}}""")
+        val fParsed = TokenUsageTracker.parseUsageJson(fallbackZero)
+        assertNotNull(fParsed)
+        assertEquals(140, fParsed!!.inputTokens)
+        assertEquals(35, fParsed.outputTokens)
     }
 
     @Test

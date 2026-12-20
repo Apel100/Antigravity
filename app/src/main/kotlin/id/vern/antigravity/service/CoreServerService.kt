@@ -8,6 +8,7 @@ import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import id.vern.antigravity.BuildConfig
 import id.vern.antigravity.R
 import id.vern.antigravity.gateway.SystemGatewayServer
 import id.vern.antigravity.util.AppLogger
@@ -23,6 +24,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -81,6 +84,7 @@ class CoreServerService : Service() {
     private val binder = LocalBinder()
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val wakeLockHolder = WakeLockHolder()
+    private val daemonRestartMutex = Mutex()
     private var gatewayServer: SystemGatewayServer? = null
 
     inner class LocalBinder : Binder() {
@@ -106,7 +110,7 @@ class CoreServerService : Service() {
             wakeLockHolder.release()
         }
 
-        gatewayServer = SystemGatewayServer(this, 45161, wakeLockHolder).also {
+        gatewayServer = SystemGatewayServer(this, BuildConfig.GATEWAY_PORT, wakeLockHolder).also {
             SystemGatewayServer.ensureGatewayToken(this)
         }
         gatewayServer?.start()
@@ -116,7 +120,7 @@ class CoreServerService : Service() {
             delay(2_500L)
             AntigravityViewModel.resumeInterruptedTurnsHeadless(this@CoreServerService)
         }
-        AppLogger.d("Engine", "CoreServerService running on ports 45158 & 45161")
+        AppLogger.d("Engine", "CoreServerService running on ports ${BuildConfig.CORE_PORT} & ${BuildConfig.GATEWAY_PORT}")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -129,8 +133,10 @@ class CoreServerService : Service() {
             ACTION_RESTART -> {
                 Log.i(TAG, "Restart action requested")
                 serviceScope.launch {
-                    stopBackgroundDaemon()
-                    startBackgroundDaemon()
+                    daemonRestartMutex.withLock {
+                        stopBackgroundDaemon()
+                        startBackgroundDaemonSync()
+                    }
                 }
             }
         }
@@ -257,15 +263,21 @@ class CoreServerService : Service() {
 
     private fun startBackgroundDaemon() {
         serviceScope.launch {
-            try {
+            daemonRestartMutex.withLock {
                 delay(1500)
-                buildDaemonProcess("start")?.let { pb ->
-                    Log.i(TAG, "Starting autonomous background daemon...")
-                    pb.start()
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to launch agy-daemon: ${e.message}")
+                startBackgroundDaemonSync()
             }
+        }
+    }
+
+    private fun startBackgroundDaemonSync() {
+        try {
+            buildDaemonProcess("start")?.let { pb ->
+                Log.i(TAG, "Starting autonomous background daemon...")
+                pb.start()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to launch agy-daemon: ${e.message}")
         }
     }
 

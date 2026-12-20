@@ -63,7 +63,15 @@ class SystemGatewayServer(
             return String(out.toByteArray(), Charsets.UTF_8)
         }
 
-        internal fun parseHttpRequest(input: InputStream): ParsedHttpRequest? {
+        internal fun isSafeExternalUrl(rawUrl: String): Boolean {
+            val scheme = runCatching { java.net.URI(rawUrl.trim()).scheme?.lowercase() }.getOrNull() ?: return false
+            return scheme in setOf("http", "https", "mailto", "tel")
+        }
+
+        internal fun parseHttpRequest(
+            input: InputStream,
+            readBodyPredicate: ((rawPath: String, providedToken: String) -> Boolean)? = null
+        ): ParsedHttpRequest? {
             val firstLine = readHeaderLine(input) ?: return null
             val parts = firstLine.split(" ")
             val rawPath = parts.getOrNull(1) ?: "/"
@@ -78,6 +86,10 @@ class SystemGatewayServer(
                     providedToken = headerLine.substringAfter(":").trim()
                 }
                 headerLine = readHeaderLine(input)
+            }
+
+            if (readBodyPredicate != null && !readBodyPredicate(rawPath, providedToken)) {
+                return ParsedHttpRequest(rawPath = rawPath, providedToken = providedToken, body = "")
             }
 
             val safeLength = contentLength.coerceIn(0, MAX_BODY_BYTES)
@@ -180,7 +192,14 @@ class SystemGatewayServer(
             try {
                 client.soTimeout = 10_000
                 val input = BufferedInputStream(client.getInputStream())
-                val parsed = parseHttpRequest(input) ?: return
+                val parsed = parseHttpRequest(input) { reqPath, reqToken ->
+                    val ep = reqPath.removePrefix("/").substringBefore("?").trim()
+                    val publicStatus = ep.isEmpty() || ep == "health"
+                    publicStatus || (reqToken.isNotEmpty() && MessageDigest.isEqual(
+                        reqToken.toByteArray(Charsets.UTF_8),
+                        gatewayToken.toByteArray(Charsets.UTF_8)
+                    ))
+                } ?: return
                 val rawPath = parsed.rawPath
                 val providedToken = parsed.providedToken
                 val body = parsed.body
@@ -238,17 +257,21 @@ class SystemGatewayServer(
                 result.put("toast", "shown")
             }
             "open_url" -> {
-                val url = json.optString("url")
+                val url = json.optString("url").trim()
                 if (url.isNotBlank()) {
-                    mainHandler.post {
-                        try {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            context.startActivity(intent)
-                        } catch (e: Exception) {}
+                    if (!isSafeExternalUrl(url)) {
+                        result.put("ok", false).put("error", "Unsupported URL scheme")
+                    } else {
+                        mainHandler.post {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            } catch (e: Exception) {}
+                        }
+                        result.put("opened", url)
                     }
-                    result.put("opened", url)
                 }
             }
             "clipboard" -> {
@@ -260,9 +283,17 @@ class SystemGatewayServer(
                     }
                     result.put("set", true)
                 } else {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    val text = cm.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
-                    result.put("clipboard", text)
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    val textRef = java.util.concurrent.atomic.AtomicReference("")
+                    mainHandler.post {
+                        runCatching {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            textRef.set(cm.primaryClip?.getItemAt(0)?.text?.toString() ?: "")
+                        }
+                        latch.countDown()
+                    }
+                    latch.await(2_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    result.put("clipboard", textRef.get())
                 }
             }
             "wakelock" -> {

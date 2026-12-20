@@ -163,5 +163,26 @@ class TerminalAndProtocolTest {
         assertEquals("/toast", parsed!!.rawPath)
         assertEquals("secret-token-123", parsed.providedToken)
         assertEquals(jsonBody, parsed.body)
+
+        val skippedBody = SystemGatewayServer.parseHttpRequest(java.io.ByteArrayInputStream(rawHttp)) { _, _ -> false }
+        assertNotNull(skippedBody)
+        assertEquals("", skippedBody!!.body)
+    }
+
+    @Test
+    fun securityHardening_shellQuoteSshHostAndGatewayUrlSchemes() {
+        assertEquals("'/tmp/my repo'\\''s dir'", GitStatusDelegate.shellQuote("/tmp/my repo's dir"))
+        assertTrue(SshWorkspaceService.isSafeHostOrUser("deploy@host".substringBefore('@')))
+        assertFalse(SshWorkspaceService.isSafeHostOrUser("-oProxyCommand=id"))
+        assertFalse(SshWorkspaceService.isSafeHostOrUser("bad host"))
+
+        assertTrue(WebViewBrowserManager.isUrlAllowedByAllowlist("https://docs.github.com/en", "https://*.github.com/"))
+        assertTrue(WebViewBrowserManager.isUrlAllowedByAllowlist("https://github.com/", "github.com:443"))
+
+        assertTrue(SystemGatewayServer.isSafeExternalUrl("https://example.com"))
+        assertTrue(SystemGatewayServer.isSafeExternalUrl("mailto:test@example.com"))
+        assertFalse(SystemGatewayServer.isSafeExternalUrl("file:///data/data/secret"))
+        assertFalse(SystemGatewayServer.isSafeExternalUrl("intent://scan/#Intent;end"))
+        assertFalse(SystemGatewayServer.isSafeExternalUrl("content://com.example/data"))
     }
 }

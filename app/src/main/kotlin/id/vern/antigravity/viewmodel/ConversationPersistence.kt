@@ -131,12 +131,14 @@ object ConversationPersistence {
     }
 
     fun saveMessagesForConversation(context: Context, conversationId: String, messages: List<ChatMessage>) {
-        val lock = saveLocks.computeIfAbsent(conversationId) { Any() }
+        val safeId = File(conversationId).name
+        if (safeId.isBlank() || safeId == "." || safeId == "..") return
+        val lock = saveLocks.computeIfAbsent(safeId) { Any() }
         synchronized(lock) {
             try {
                 val convDir = File(context.filesDir, "conversations").apply { mkdirs() }
-                val file = File(convDir, "$conversationId.json")
-                val tmpFile = File(convDir, "$conversationId.json.tmp")
+                val file = File(convDir, "$safeId.json")
+                val tmpFile = File(convDir, "$safeId.json.tmp")
                 val array = JSONArray()
                 for (msg in messages) {
                     val obj = JSONObject().apply {
@@ -205,8 +207,10 @@ object ConversationPersistence {
     }
 
     fun loadMessagesForConversation(context: Context, conversationId: String): List<ChatMessage> {
+        val safeId = File(conversationId).name
+        if (safeId.isBlank() || safeId == "." || safeId == "..") return emptyList()
         try {
-            val file = File(File(context.filesDir, "conversations"), "$conversationId.json")
+            val file = File(File(context.filesDir, "conversations"), "$safeId.json")
             if (!file.exists()) {
                 val transcriptMessages = TranscriptTurnParser.parseTranscriptToMessages(context, conversationId)
                 if (transcriptMessages.isNotEmpty()) return transcriptMessages
@@ -258,12 +262,12 @@ object ConversationPersistence {
                                 id = sObj.optString("id", UUID.randomUUID().toString()),
                                 kind = kind,
                                 title = sObj.optString("title", ""),
-                                detail = if (sObj.has("detail")) sObj.getString("detail") else null,
-                                lines = if (sObj.has("lines")) sObj.getString("lines") else null,
-                                diff = if (sObj.has("diff")) sObj.getString("diff") else null,
-                                durationSeconds = if (sObj.has("durationSeconds")) sObj.getInt("durationSeconds") else null,
+                                detail = if (sObj.has("detail") && !sObj.isNull("detail")) sObj.getString("detail") else null,
+                                lines = if (sObj.has("lines") && !sObj.isNull("lines")) sObj.getString("lines") else null,
+                                diff = if (sObj.has("diff") && !sObj.isNull("diff")) sObj.getString("diff") else null,
+                                durationSeconds = if (sObj.has("durationSeconds") && !sObj.isNull("durationSeconds")) sObj.getInt("durationSeconds") else null,
                                 isCompleted = sObj.optBoolean("isCompleted", true),
-                                filePath = if (sObj.has("filePath")) sObj.getString("filePath") else null
+                                filePath = if (sObj.has("filePath") && !sObj.isNull("filePath")) sObj.getString("filePath") else null
                             )
                         )
                     }
@@ -276,12 +280,12 @@ object ConversationPersistence {
                         timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
                         status = status,
                         attachments = attachments,
-                        thinking = if (obj.has("thinking")) obj.getString("thinking") else null,
-                        commandRun = if (obj.has("commandRun")) obj.getString("commandRun") else null,
-                        commandOutput = if (obj.has("commandOutput")) obj.getString("commandOutput") else null,
+                        thinking = if (obj.has("thinking") && !obj.isNull("thinking")) obj.getString("thinking") else null,
+                        commandRun = if (obj.has("commandRun") && !obj.isNull("commandRun")) obj.getString("commandRun") else null,
+                        commandOutput = if (obj.has("commandOutput") && !obj.isNull("commandOutput")) obj.getString("commandOutput") else null,
                         codeBlocks = codeBlocks,
-                        durationText = if (obj.has("durationText")) obj.getString("durationText") else null,
-                        actionSummary = if (obj.has("actionSummary")) obj.getString("actionSummary") else null,
+                        durationText = if (obj.has("durationText") && !obj.isNull("durationText")) obj.getString("durationText") else null,
+                        actionSummary = if (obj.has("actionSummary") && !obj.isNull("actionSummary")) obj.getString("actionSummary") else null,
                         steps = steps,
                         verificationUrl = obj.optString("verificationUrl", "").ifBlank { null }
                     )
@@ -295,16 +299,19 @@ object ConversationPersistence {
     }
 
     fun deleteConversationFile(context: Context, conversationId: String) {
-        val lock = saveLocks.computeIfAbsent(conversationId) { Any() }
+        val safeId = File(conversationId).name
+        if (safeId.isBlank() || safeId == "." || safeId == "..") return
+        val lock = saveLocks.computeIfAbsent(safeId) { Any() }
         synchronized(lock) {
             try {
                 val convDir = File(context.filesDir, "conversations")
-                val file = File(convDir, "$conversationId.json")
-                val tmpFile = File(convDir, "$conversationId.json.tmp")
+                val file = File(convDir, "$safeId.json")
+                val tmpFile = File(convDir, "$safeId.json.tmp")
                 if (file.exists()) file.delete()
                 if (tmpFile.exists()) tmpFile.delete()
             } catch (_: Exception) {}
         }
+        saveLocks.remove(safeId)
         removeCliSessionId(context, conversationId)
     }
 }

@@ -4,6 +4,9 @@ import android.content.Context
 import id.vern.antigravity.service.McpConfigService
 import id.vern.antigravity.service.McpServerItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -141,12 +144,20 @@ object McpClientManager {
             .filter { it.isEnabled }
         if (servers.isEmpty()) return@withContext emptyList()
 
+        val perServerResults = coroutineScope {
+            servers.map { server ->
+                async {
+                    val toolsJson = runCatching {
+                        listToolsFromServer(context, server, workingDir)
+                    }.getOrNull()
+                    server to toolsJson
+                }
+            }.awaitAll()
+        }
         val discovered = mutableListOf<McpDiscoveredTool>()
         val usedNames = mutableSetOf<String>()
-        for (server in servers) {
-            val toolsJson = runCatching {
-                listToolsFromServer(context, server, workingDir)
-            }.getOrNull() ?: continue
+        for ((server, toolsJson) in perServerResults) {
+            if (toolsJson == null) continue
             for (i in 0 until toolsJson.length()) {
                 val tObj = toolsJson.optJSONObject(i) ?: continue
                 val rawToolName = tObj.optString("name", "").trim()
@@ -283,7 +294,11 @@ object McpClientManager {
         sessionId: String?,
         timeoutMs: Int
     ): Pair<String?, String> {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+        val url = URL(urlStr)
+        require(url.protocol.equals("http", true) || url.protocol.equals("https", true)) {
+            "Unsupported MCP URL scheme: ${url.protocol}"
+        }
+        val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 10_000
             readTimeout = timeoutMs
@@ -300,8 +315,12 @@ object McpClientManager {
         try {
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
             val respSession = conn.getHeaderField("Mcp-Session-Id") ?: sessionId
-            val stream = if (conn.responseCode in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val statusCode = conn.responseCode
+            val stream = if (statusCode in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
             val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (statusCode !in 200..299) {
+                throw java.io.IOException("MCP HTTP $statusCode: ${raw.take(200)}")
+            }
             return Pair(respSession, raw)
         } finally {
             runCatching { conn.disconnect() }

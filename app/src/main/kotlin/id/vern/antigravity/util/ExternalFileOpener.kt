@@ -412,7 +412,6 @@ object ExternalFileOpener {
             clipData = ClipData.newRawUri(displayName, uri)
             addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                     Intent.FLAG_ACTIVITY_NEW_TASK
             )
         }
@@ -431,7 +430,6 @@ object ExternalFileOpener {
                     clipData = ClipData.newRawUri(displayName, uri)
                     addFlags(
                         Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                             Intent.FLAG_ACTIVITY_NEW_TASK
                     )
                 }
@@ -451,6 +449,10 @@ object ExternalFileOpener {
     }
 
     private fun resolveLocalFile(raw: String, workspacePath: String? = null): File? {
+        if (!raw.startsWith("file://", ignoreCase = true) && !workspacePath.isNullOrBlank() && !raw.startsWith("/")) {
+            val exactRel = File(workspacePath, raw)
+            if (exactRel.exists()) return exactRel
+        }
         val withoutFragment = raw.substringBefore('#').substringBefore('?')
         val path = if (withoutFragment.startsWith("file://", ignoreCase = true)) {
             val parsedPath = Uri.parse(withoutFragment).path

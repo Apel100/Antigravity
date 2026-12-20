@@ -2,7 +2,6 @@ package id.vern.antigravity.viewmodel
 
 import android.content.Context
 import id.vern.antigravity.data.ChangedFileItem
-import id.vern.antigravity.executor.CustomApiExecutor
 import id.vern.antigravity.executor.EngineExecutor
 import id.vern.antigravity.util.NetworkDownloader
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +41,9 @@ class GitStatusDelegate {
 
     companion object {
         private val HUNK_REGEX = Regex("""^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@""")
+
+        internal fun shellQuote(arg: String): String =
+            "'" + arg.replace("'", "'\\''") + "'"
 
         fun parsePorcelainStatusLine(rawLine: String): ChangedFileItem? {
             val cleanEnd = rawLine.trimEnd('\r', '\n')
@@ -125,14 +127,15 @@ class GitStatusDelegate {
         val branchList = mutableListOf<String>()
         val worktreeList = mutableListOf<String>()
         try {
-            EngineExecutor.executeCommand(context, "cd '${rootDir.absolutePath}' && git branch --show-current 2>/dev/null") { line, _ ->
+            val quotedRoot = shellQuote(rootDir.absolutePath)
+            EngineExecutor.executeCommand(context, "cd $quotedRoot && git branch --show-current 2>/dev/null") { line, _ ->
                 if (line.isNotBlank() && current.isBlank()) current = line.trim()
             }
-            EngineExecutor.executeCommand(context, "cd '${rootDir.absolutePath}' && git branch --format='%(refname:short)' 2>/dev/null") { line, _ ->
+            EngineExecutor.executeCommand(context, "cd $quotedRoot && git branch --format='%(refname:short)' 2>/dev/null") { line, _ ->
                 val b = line.trim()
                 if (b.isNotBlank()) branchList.add(b)
             }
-            EngineExecutor.executeCommand(context, "cd '${rootDir.absolutePath}' && git worktree list --porcelain 2>/dev/null") { line, _ ->
+            EngineExecutor.executeCommand(context, "cd $quotedRoot && git worktree list --porcelain 2>/dev/null") { line, _ ->
                 if (line.startsWith("worktree ")) {
                     worktreeList.add(line.removePrefix("worktree ").trim())
                 }
@@ -149,7 +152,7 @@ class GitStatusDelegate {
             return@withContext Pair(false, "Not a Git repository")
         }
         val sb = StringBuilder()
-        val exit = EngineExecutor.executeCommand(context, "cd '${rootDir.absolutePath}' && $gitCommand") { line, _ ->
+        val exit = EngineExecutor.executeCommand(context, "cd ${shellQuote(rootDir.absolutePath)} && $gitCommand") { line, _ ->
             if (line.isNotBlank()) sb.appendLine(line)
         }
         fetchBranchInfo(context, workspacePath)
@@ -201,11 +204,6 @@ class GitStatusDelegate {
     suspend fun generateCommitMessage(
         context: Context,
         workspacePath: String?,
-        customApiEnabled: Boolean,
-        customBaseUrl: String,
-        customApiKey: String,
-        customProtocol: String,
-        customModelId: String,
         cliModelId: String?
     ): String = withContext(Dispatchers.IO) {
         val rootDir = workspacePath?.let { File(it) }
@@ -215,7 +213,7 @@ class GitStatusDelegate {
         val diffSb = StringBuilder()
         EngineExecutor.executeCommand(
             context,
-            "cd '${rootDir.absolutePath}' && (git diff --cached; git diff) 2>/dev/null"
+            "cd ${shellQuote(rootDir.absolutePath)} && (git diff --cached; git diff) 2>/dev/null"
         ) { line, _ ->
             if (diffSb.length < 4500) diffSb.appendLine(line)
         }
@@ -232,23 +230,12 @@ class GitStatusDelegate {
                 appendLine(diffText.take(3500))
             }
         }
-        val aiCandidate = if (customApiEnabled && customApiKey.isNotBlank()) {
-            CustomApiExecutor.generateQuickPrompt(
-                baseUrl = customBaseUrl,
-                apiKey = customApiKey,
-                protocol = customProtocol,
-                modelId = customModelId,
-                promptText = prompt,
-                maxTokens = 60
-            )
-        } else {
-            EngineExecutor.runAgyQuickPrint(
-                context = context,
-                prompt = prompt,
-                cliModelId = cliModelId,
-                timeoutMs = 15_000L
-            )
-        }
+        val aiCandidate = EngineExecutor.runAgyQuickPrint(
+            context = context,
+            prompt = prompt,
+            cliModelId = cliModelId,
+            timeoutMs = 15_000L
+        )
         sanitizeCommitMessage(aiCandidate) ?: buildFallbackCommitMessage(files)
     }
 
@@ -257,7 +244,7 @@ class GitStatusDelegate {
         val rootDir = workspacePath?.let { File(it) }
         if (rootDir != null && rootDir.exists() && rootDir.isDirectory && File(rootDir, ".git").exists()) {
             try {
-                EngineExecutor.executeCommand(context, "cd '${rootDir.absolutePath}' && git status --porcelain 2>/dev/null") { line, _ ->
+                EngineExecutor.executeCommand(context, "cd ${shellQuote(rootDir.absolutePath)} && git status --porcelain 2>/dev/null") { line, _ ->
                     parsePorcelainStatusLine(line)?.let { list.add(it) }
                 }
             } catch (_: Exception) {}
@@ -278,7 +265,12 @@ class GitStatusDelegate {
         }
         val diffBuilder = StringBuilder()
         try {
-            EngineExecutor.executeCommand(context, "cd '${root.absolutePath}' && git diff HEAD -- '$relativePath' 2>/dev/null") { line, _ ->
+            val quotedRoot = shellQuote(root.absolutePath)
+            val quotedRel = shellQuote(relativePath)
+            EngineExecutor.executeCommand(
+                context,
+                "cd $quotedRoot && (git diff HEAD -- $quotedRel 2>/dev/null || (git diff --cached -- $quotedRel; git diff -- $quotedRel) 2>/dev/null)"
+            ) { line, _ ->
                 diffBuilder.append(line).append("\n")
             }
         } catch (_: Exception) {}

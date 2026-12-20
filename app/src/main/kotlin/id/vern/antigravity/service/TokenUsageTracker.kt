@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.updateAndGet
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
@@ -77,16 +78,16 @@ object TokenUsageTracker {
             )
         }
 
-        val prevGlobal = mutableGlobalStats.value
-        val updated = prevGlobal.copy(
-            totalInputTokens = prevGlobal.totalInputTokens + inTok,
-            totalOutputTokens = prevGlobal.totalOutputTokens + outTok,
-            totalCachedTokens = prevGlobal.totalCachedTokens + cachedTok,
-            lastTurnTokens = turnTot,
-            turnCount = prevGlobal.turnCount + 1,
-            source = source
-        )
-        mutableGlobalStats.value = updated
+        val updated = mutableGlobalStats.updateAndGet { prevGlobal ->
+            prevGlobal.copy(
+                totalInputTokens = prevGlobal.totalInputTokens + inTok,
+                totalOutputTokens = prevGlobal.totalOutputTokens + outTok,
+                totalCachedTokens = prevGlobal.totalCachedTokens + cachedTok,
+                lastTurnTokens = turnTot,
+                turnCount = prevGlobal.turnCount + 1,
+                source = source
+            )
+        }
 
         if (context != null) {
             runCatching {
@@ -175,7 +176,7 @@ object TokenUsageTracker {
         for (k in keys) {
             if (obj.has(k) && !obj.isNull(k)) {
                 val v = obj.optInt(k, -1)
-                if (v >= 0) return v
+                if (v > 0) return v
             }
         }
         return 0

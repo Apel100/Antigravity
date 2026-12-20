@@ -44,7 +44,7 @@ object WorkspaceSearchService {
         Triple("action:browser", "Open In-App Browser", "Launch multi-tab WebView + Console/Network inspector"),
         Triple("action:git_review", "Git Review & Changes", "Inspect modified files, stage/unstage, and commit"),
         Triple("action:ssh_remote", "Connect Remote SSH Workspace", "Mount or browse a remote server over SSH"),
-        Triple("action:settings_models", "Settings: Models & API", "Configure Google OAuth or Custom API keys"),
+        Triple("action:settings_models", "Settings: Models & Usage", "Manage Google OAuth, models, and quota"),
         Triple("action:settings_security", "Settings: Security & Permissions", "Configure presets, allowlist, and project overrides")
     )
 
@@ -150,8 +150,9 @@ object WorkspaceSearchService {
                 continue
             }
 
-            val msgFile = File(convDir, "${summary.id}.json")
-            if (msgFile.isFile && msgFile.length() < 3 * 1024 * 1024) {
+            val safeId = File(summary.id).name
+            val msgFile = File(convDir, "$safeId.json")
+            if (safeId.isNotBlank() && msgFile.isFile && msgFile.length() < 3 * 1024 * 1024) {
                 val snippet = findSnippetInConversationJson(msgFile, q)
                 if (snippet != null) {
                     out.add(
@@ -205,6 +206,7 @@ object WorkspaceSearchService {
             val cur = stack.removeFirst()
             val children = cur.listFiles() ?: continue
             for (child in children) {
+                if (out.size >= 45) break
                 if (child.isDirectory) {
                     if (child.name !in SKIP_DIRS && !child.name.startsWith(".")) {
                         stack.add(child)

@@ -167,13 +167,21 @@ object VoiceAssistantManager {
                             mutableIsSpeaking.value = false
                             onCompleteCallback = null
                         }
+
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            mutableIsSpeaking.value = false
+                            onCompleteCallback = null
+                        }
                     })
                     isReady = true
                     val p = pendingUtterance
                     pendingUtterance = null
-                    p?.invoke()
+                    if (p != null) mainHandler.post { p() }
                 } else {
                     isReady = false
+                    pendingUtterance = null
+                    runCatching { tts?.shutdown() }
+                    tts = null
                 }
             }
         }
@@ -203,6 +211,7 @@ object VoiceAssistantManager {
     }
 
     fun stop() {
+        pendingUtterance = null
         onCompleteCallback = null
         mutableIsSpeaking.value = false
         runCatching { tts?.stop() }

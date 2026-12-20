@@ -76,6 +76,18 @@ object SshWorkspaceService {
     fun deleteProfile(context: Context, profileId: String) {
         val current = loadProfiles(context).filterNot { it.id == profileId }
         persistProfiles(context, current)
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val map = runCatching { JSONObject(prefs.getString(KEY_ACTIVE_MIRROR_MAP, "{}") ?: "{}") }.getOrNull() ?: return
+        val staleKeys = mutableListOf<String>()
+        val keys = map.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (map.optString(k) == profileId) staleKeys.add(k)
+        }
+        if (staleKeys.isNotEmpty()) {
+            staleKeys.forEach { map.remove(it) }
+            prefs.edit().putString(KEY_ACTIVE_MIRROR_MAP, map.toString()).apply()
+        }
     }
 
     private fun persistProfiles(context: Context, list: List<SshServerProfile>) {
@@ -108,6 +120,11 @@ object SshWorkspaceService {
         return File(context.filesDir, "ssh_workspaces/${safeName}_${profile.id.take(6)}").apply { mkdirs() }
     }
 
+    internal fun isSafeHostOrUser(value: String): Boolean {
+        val t = value.trim()
+        return t.isNotEmpty() && !t.startsWith("-") && t.none { it.isWhitespace() || it == '\u0000' }
+    }
+
     fun buildSshCommand(profile: SshServerProfile, remoteCmd: String): String {
         val hostPart = "${shellQuote(profile.username)}@${shellQuote(profile.host)}"
         val keyArg = if (profile.keyPath.isNotBlank()) "-i ${shellQuote(profile.keyPath)} " else ""
@@ -117,7 +134,7 @@ object SshWorkspaceService {
         } else {
             ""
         }
-        return "${sshPrefix}ssh $batchOpt-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -p ${profile.port} $keyArg$hostPart ${shellQuote(remoteCmd)}"
+        return "${sshPrefix}ssh $batchOpt-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -p ${profile.port} $keyArg-- $hostPart ${shellQuote(remoteCmd)}"
     }
 
     fun buildScpPullCommand(profile: SshServerProfile, localDestDir: File): String {
@@ -134,8 +151,8 @@ object SshWorkspaceService {
     }
 
     suspend fun testConnection(context: Context, profile: SshServerProfile): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        if (profile.host.isBlank() || profile.username.isBlank()) {
-            return@withContext Pair(false, "Host and username are required.")
+        if (!isSafeHostOrUser(profile.host) || !isSafeHostOrUser(profile.username)) {
+            return@withContext Pair(false, "Invalid host or username.")
         }
         val out = StringBuilder()
         val cmd = buildSshCommand(profile, "uname -a && ls -la ${shellQuoteRemotePath(profile.remotePath)} | head -n 8")

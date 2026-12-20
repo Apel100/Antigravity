@@ -39,7 +39,6 @@ def check_github_repo(trigger_info, endpoint_type="pulls"):
         last_count = trigger_info.get(last_count_key)
         current_count = len(data)
         trigger_info[last_count_key] = current_count
-        trigger_info["last_check_ts"] = time.time()
 
         if last_count is not None and current_count > last_count:
             item = data[0] if data else {}
@@ -48,6 +47,8 @@ def check_github_repo(trigger_info, endpoint_type="pulls"):
             return True
     except Exception as e:
         log(f"GitHub check error for {repo}: {e}")
+    finally:
+        trigger_info["last_check_ts"] = time.time()
     return False
 
 
@@ -117,9 +118,13 @@ def start_webhook_listener(port):
             for task in tasks:
                 trigger = task.get("trigger", {})
                 expected = trigger.get("token", "")
+                try:
+                    task_port = int(trigger.get("port", 45199))
+                except (ValueError, TypeError):
+                    continue
                 if (task.get("enabled", True)
                         and trigger.get("type") == "webhook"
-                        and int(trigger.get("port", 45199)) == port
+                        and task_port == port
                         and expected
                         and hmac.compare_digest(str(provided), str(expected))):
                     authorized.append(task)

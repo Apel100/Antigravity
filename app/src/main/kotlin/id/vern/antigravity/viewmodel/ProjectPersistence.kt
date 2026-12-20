@@ -61,7 +61,7 @@ object ProjectPersistence {
         var resolvedPath: String? = null
         try {
             val docId = DocumentsContract.getTreeDocumentId(treeUri)
-            val split = docId.split(":")
+            val split = docId.split(":", limit = 2)
             val type = split.getOrNull(0) ?: ""
             val relPath = if (split.size > 1) split[1] else ""
             if (type.equals("primary", ignoreCase = true)) {
@@ -88,7 +88,7 @@ object ProjectPersistence {
 
     fun createProjectInFolder(name: String, parentDir: File): File? {
         val sanitized = name.trim().replace(Regex("[^a-zA-Z0-9._ -]"), "_")
-        if (sanitized.isEmpty()) return null
+        if (sanitized.isEmpty() || sanitized == "." || sanitized == "..") return null
         if (!parentDir.exists()) {
             parentDir.mkdirs()
         }

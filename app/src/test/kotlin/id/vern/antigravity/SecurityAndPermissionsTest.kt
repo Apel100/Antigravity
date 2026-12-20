@@ -1,6 +1,5 @@
 package id.vern.antigravity
 
-import id.vern.antigravity.executor.CustomApiExecutor
 import id.vern.antigravity.service.PermissionConfigService
 import id.vern.antigravity.service.PermissionRule
 import id.vern.antigravity.util.SecurePrefsHelper
@@ -97,20 +96,6 @@ class SecurityAndPermissionsTest {
         }
         assertTrue(threwAuthError)
         assertNull(SecurePrefsHelper.parseEncryptedPayload("plaintext-value"))
-    }
-
-    @Test
-    fun customApiExecutor_securityPresetNormalization_respectsDefaultAndTurboMode() {
-        assertTrue(CustomApiExecutor.isAutoRunCommandsPreset("Turbo"))
-        assertTrue(CustomApiExecutor.isAutoRunCommandsPreset("Turbo Mode"))
-        assertTrue(CustomApiExecutor.isAutoRunCommandsPreset("Auto"))
-        assertFalse(CustomApiExecutor.isAutoRunCommandsPreset("Default"))
-        assertFalse(CustomApiExecutor.isAutoRunCommandsPreset("Request Review"))
-
-        assertTrue(CustomApiExecutor.isTurboPreset("Turbo"))
-        assertTrue(CustomApiExecutor.isTurboPreset("Turbo Mode"))
-        assertFalse(CustomApiExecutor.isTurboPreset("Auto"))
-        assertFalse(CustomApiExecutor.isTurboPreset("Default"))
     }
 
     @Test

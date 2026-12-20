@@ -60,6 +60,7 @@ import id.vern.antigravity.ui.theme.AntigravityBlue
 import id.vern.antigravity.ui.theme.AntigravityGreen
 import id.vern.antigravity.viewmodel.ConversationSummary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -79,6 +80,7 @@ fun CommandPaletteDialog(
     var results by remember { mutableStateOf<List<PaletteSearchResult>>(emptyList()) }
 
     LaunchedEffect(query, selectedCategory, workspacePath, conversations) {
+        if (query.isNotBlank()) delay(140L)
         results = withContext(Dispatchers.IO) {
             WorkspaceSearchService.searchAll(
                 context = context,

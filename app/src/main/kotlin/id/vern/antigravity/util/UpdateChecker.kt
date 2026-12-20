@@ -184,11 +184,12 @@ class UpdateChecker(private val context: Context) {
                     val asset = assets.getJSONObject(i)
                     val name = asset.optString("name", "")
                     if (name.endsWith(".apk", ignoreCase = true)) {
-                        val assetApiUrl = asset.optString("url")
                         val browserDownloadUrl = asset.optString("browser_download_url")
-                        downloadUrl = if (browserDownloadUrl.isNotBlank()) browserDownloadUrl else assetApiUrl
-                        originalFileName = name
-                        break
+                        if (browserDownloadUrl.isNotBlank()) {
+                            downloadUrl = browserDownloadUrl
+                            originalFileName = File(name).name
+                            break
+                        }
                     }
                 }
 
@@ -329,7 +330,9 @@ class UpdateChecker(private val context: Context) {
         } else {
             effectiveUrl.substringAfterLast("/").substringBefore("?").ifBlank { "antigravity-update-${info.version}.apk" }
         }
-        val targetFileName = if (rawFileName.endsWith(".apk", ignoreCase = true)) rawFileName else "$rawFileName.apk"
+        val safeBase = File(rawFileName).name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { "antigravity-update-${info.version}.apk" }
+        val targetFileName = if (safeBase.endsWith(".apk", ignoreCase = true)) safeBase else "$safeBase.apk"
 
         val downloadDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
         if (downloadDir != null) {
@@ -429,7 +432,8 @@ class UpdateChecker(private val context: Context) {
                         onState(AppUpdateState.Idle)
                         downloading = false
                     } else {
-                        val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                        val statusIdx = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                        val status = if (statusIdx >= 0) c.getInt(statusIdx) else DownloadManager.STATUS_FAILED
                         when (status) {
                             DownloadManager.STATUS_SUCCESSFUL -> {
                                 onState(AppUpdateState.ReadyToInstall(downloadId))
@@ -440,8 +444,10 @@ class UpdateChecker(private val context: Context) {
                                 downloading = false
                             }
                             else -> {
-                                val downloaded = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                                val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                                val dlIdx = c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                                val totIdx = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                                val downloaded = if (dlIdx >= 0) c.getLong(dlIdx) else 0L
+                                val total = if (totIdx >= 0) c.getLong(totIdx) else 0L
                                 if (total > 0) {
                                     val progress = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
                                     onState(AppUpdateState.Downloading(progress))

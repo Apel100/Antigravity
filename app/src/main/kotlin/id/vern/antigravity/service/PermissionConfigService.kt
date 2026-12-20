@@ -324,8 +324,8 @@ object PermissionConfigService {
                 try {
                     target.parentFile?.mkdirs()
                     target.writeText(formattedJson, Charsets.UTF_8)
-                    target.setReadable(true, false)
-                    target.setWritable(true, false)
+                    target.setReadable(true, true)
+                    target.setWritable(true, true)
                 } catch (e: Exception) {}
             }
             syncSettingsJsonFiles(context, state)

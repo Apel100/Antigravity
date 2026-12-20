@@ -14,6 +14,16 @@ import sys
 import termios
 
 
+def write_all(fd, data):
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError("short write")
+        written += n
+
+
 def set_winsize(fd, rows=42, cols=100):
     try:
         winsize = struct.pack("HHHH", rows, cols, 0, 0)
@@ -54,7 +64,7 @@ def main():
                     data = b""
                 if not data:
                     break
-                os.write(stdout_fd, data)
+                write_all(stdout_fd, data)
             if stdin_fd in rlist:
                 try:
                     in_data = os.read(stdin_fd, 4096)
@@ -64,15 +74,15 @@ def main():
                     if stdin_fd in fds:
                         fds.remove(stdin_fd)
                     continue
-                os.write(master_fd, in_data)
+                write_all(master_fd, in_data)
     finally:
         try:
             os.close(master_fd)
         except Exception:
             pass
         try:
-            _, status = os.waitpid(pid, os.WNOHANG)
-            if status == 0:
+            wait_pid, _ = os.waitpid(pid, os.WNOHANG)
+            if wait_pid == 0:
                 os.kill(pid, signal.SIGTERM)
         except Exception:
             pass

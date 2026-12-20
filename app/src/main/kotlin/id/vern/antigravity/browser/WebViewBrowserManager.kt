@@ -99,6 +99,16 @@ object WebViewBrowserManager {
 
     private val mutableState = MutableStateFlow(BrowserSnapshot())
     val state: StateFlow<BrowserSnapshot> = mutableState.asStateFlow()
+    private val snapshotPublishScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun scheduleSnapshotPublish() {
+        if (snapshotPublishScheduled.compareAndSet(false, true)) {
+            mainHandler.postDelayed({
+                snapshotPublishScheduled.set(false)
+                publishSnapshotLocked()
+            }, 60L)
+        }
+    }
 
     private fun resolveTabIdLocked(requestedTabId: String?): String {
         val candidate = requestedTabId?.trim().orEmpty()
@@ -128,8 +138,8 @@ object WebViewBrowserManager {
             canGoForward = active?.canGoForward == true,
             lastError = active?.lastError,
             tabs = tabSummaries,
-            consoleLogs = active?.consoleLogs?.toList().orEmpty(),
-            networkLogs = active?.networkLogs?.toList().orEmpty()
+            consoleLogs = active?.let { synchronized(it.consoleLogs) { it.consoleLogs.toList() } }.orEmpty(),
+            networkLogs = active?.let { synchronized(it.networkLogs) { it.networkLogs.toList() } }.orEmpty()
         )
     }
 
@@ -140,7 +150,7 @@ object WebViewBrowserManager {
                 tab.consoleLogs.removeAt(0)
             }
         }
-        mainHandler.post { publishSnapshotLocked() }
+        scheduleSnapshotPublish()
     }
 
     private fun appendNetworkLog(tab: BrowserTabRuntime, entry: BrowserNetworkEntry) {
@@ -150,7 +160,7 @@ object WebViewBrowserManager {
                 tab.networkLogs.removeAt(0)
             }
         }
-        mainHandler.post { publishSnapshotLocked() }
+        scheduleSnapshotPublish()
     }
 
     private val INSPECTOR_HOOK_JS = """
@@ -450,14 +460,16 @@ object WebViewBrowserManager {
         return ref.get()
     }
 
-    private fun evalJsRaw(context: Context, script: String, tabId: String? = null, timeoutMs: Long = 10_000L): String {
+    private fun evalJsRawWithTab(context: Context, script: String, tabId: String? = null, timeoutMs: Long = 10_000L): Pair<String, String> {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             throw IllegalStateException("evalJsRaw cannot block synchronously on the main thread")
         }
         val resultRef = AtomicReference<String>("null")
+        val resolvedTabRef = AtomicReference<String>(activeTabId)
         val latch = CountDownLatch(1)
         mainHandler.post {
             val runtime = ensureTab(context, tabId)
+            resolvedTabRef.set(runtime.tabId)
             runtime.webView.evaluateJavascript(script) { value ->
                 resultRef.set(value ?: "null")
                 latch.countDown()
@@ -466,8 +478,11 @@ object WebViewBrowserManager {
         if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
             throw IllegalStateException("Timed out evaluating JavaScript")
         }
-        return resultRef.get()
+        return Pair(resolvedTabRef.get(), resultRef.get())
     }
+
+    private fun evalJsRaw(context: Context, script: String, tabId: String? = null, timeoutMs: Long = 10_000L): String =
+        evalJsRawWithTab(context, script, tabId, timeoutMs).second
 
     private fun unquoteJsResult(raw: String): Any? {
         return try {
@@ -652,9 +667,23 @@ object WebViewBrowserManager {
         }
         if (host.isBlank()) return url.startsWith("about:", true)
         return entries.any { pattern ->
-            val clean = pattern.removePrefix("*.")
-            host == clean || host.endsWith(".$clean")
+            val clean = pattern
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .substringBefore('/')
+                .substringBefore(':')
+                .removePrefix("*.")
+            clean.isNotEmpty() && (host == clean || host.endsWith(".$clean"))
         }
+    }
+
+    private fun isLocalHostOrUri(host: String, lowerUrl: String): Boolean {
+        val normHost = host.trim().lowercase().removeSurrounding("[", "]")
+        return normHost == "127.0.0.1" ||
+            normHost == "localhost" ||
+            normHost == "::1" ||
+            lowerUrl.startsWith("about:") ||
+            lowerUrl.startsWith("file://")
     }
 
     private fun checkRequestPolicyError(runtime: BrowserTabRuntime, urlStr: String): String? {
@@ -670,7 +699,7 @@ object WebViewBrowserManager {
         } catch (_: Exception) {
             ""
         }
-        val isLocal = host == "127.0.0.1" || host == "localhost" || lower.startsWith("file://")
+        val isLocal = isLocalHostOrUri(host, lower)
         if (!isLocal && runtime.internetAccessPolicy.equals("Deny", ignoreCase = true)) {
             return "External internet access is disabled by Project Overrides: $trimmed"
         }
@@ -704,11 +733,14 @@ object WebViewBrowserManager {
             "https://$trimmed"
         }
         val host = runCatching { android.net.Uri.parse(url).host.orEmpty() }.getOrDefault("")
-        val isLocal = host == "127.0.0.1" || host == "localhost" || url.startsWith("about:", true) || url.startsWith("file://", true)
+        val lowerUrl = url.lowercase()
+        val isLocal = isLocalHostOrUri(host, lowerUrl)
         if (!isLocal && internetAccessPolicy.equals("Deny", ignoreCase = true)) {
             return JSONObject().put("ok", false).put("error", "External internet access is disabled by Project Overrides: $url")
         }
-        if (!isUrlAllowedByAllowlist(url, allowlistRaw)) {
+        if ((lowerUrl.startsWith("http://") || lowerUrl.startsWith("https://")) &&
+            !isUrlAllowedByAllowlist(url, allowlistRaw)
+        ) {
             return JSONObject().put("ok", false).put("error", "Blocked by Browser Domain Allowlist: $url")
         }
 
@@ -774,13 +806,13 @@ object WebViewBrowserManager {
             })();
         """.trimIndent()
 
-        val raw = evalJsRaw(context, script, tabId = tabId)
+        val (resolvedTabId, raw) = evalJsRawWithTab(context, script, tabId = tabId)
         return try {
             val jsonStr = unquoteJsResult(raw)?.toString() ?: "{}"
             val data = JSONObject(jsonStr)
             JSONObject().apply {
                 put("ok", true)
-                put("tabId", tabId ?: activeTabId)
+                put("tabId", resolvedTabId)
                 put("url", data.optString("url"))
                 put("title", data.optString("title"))
                 put("text", data.optString("text"))
@@ -846,7 +878,10 @@ object WebViewBrowserManager {
               el.dispatchEvent(new Event('input', { bubbles: true }));
               el.dispatchEvent(new Event('change', { bubbles: true }));
               if (${if (submit) "true" else "false"}) {
-                if (el.form) el.form.submit();
+                if (el.form) {
+                  if (typeof el.form.requestSubmit === 'function') el.form.requestSubmit();
+                  else el.form.submit();
+                }
                 else el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
               }
               return JSON.stringify({ ok: true, typed: val.length });
@@ -888,10 +923,10 @@ object WebViewBrowserManager {
                 .put("ok", false)
                 .put("error", "Arbitrary JavaScript evaluation is disabled by Browser JS Policy.")
         }
-        val raw = evalJsRaw(context, script, tabId = tabId)
+        val (resolvedTabId, raw) = evalJsRawWithTab(context, script, tabId = tabId)
         return JSONObject()
             .put("ok", true)
-            .put("tabId", tabId ?: activeTabId)
+            .put("tabId", resolvedTabId)
             .put("result", unquoteJsResult(raw))
     }
 
@@ -961,6 +996,8 @@ object WebViewBrowserManager {
                     val removed = tabs.remove(id)
                     tabOrder.remove(id)
                     if (removed != null) {
+                        removed.pageLoadLatch?.countDown()
+                        removed.pageLoadLatch = null
                         runCatching {
                             removed.webView.stopLoading()
                             removed.webView.loadUrl("about:blank")

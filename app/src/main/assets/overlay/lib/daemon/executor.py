@@ -39,6 +39,7 @@ STOP_EVENT = threading.Event()
 TASK_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="agy_worker")
 RUNNING_JOBS = set()
 RUNNING_LOCK = threading.Lock()
+TASKS_LOCK = threading.Lock()
 
 
 def log(msg):
@@ -69,7 +70,8 @@ def load_tasks():
         return []
     try:
         with open(TASKS_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+            return data if isinstance(data, list) else []
     except Exception as e:
         log(f"Error loading tasks: {e}")
         return []
@@ -77,10 +79,17 @@ def load_tasks():
 
 def save_tasks(tasks):
     os.makedirs(CONFIG_DIR, exist_ok=True)
-    tmp_path = TASKS_FILE + ".tmp"
+    tmp_path = f"{TASKS_FILE}.{os.getpid()}.{threading.get_ident()}.tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(tasks, f, indent=2, ensure_ascii=False)
     os.replace(tmp_path, TASKS_FILE)
+
+
+def update_tasks_atomic(mutator):
+    with TASKS_LOCK:
+        tasks = load_tasks()
+        mutator(tasks)
+        save_tasks(tasks)
 
 
 def wake_antigravity_app():
@@ -350,15 +359,15 @@ def run_task_worker(task):
             wake_antigravity_app()
 
         try:
-            all_tasks = load_tasks()
-            for t in all_tasks:
-                if t.get("id") == task_id:
-                    t["last_run_status"] = "success" if success else "failed"
-                    t["last_run_duration"] = duration
-                    t["last_run_ts"] = time.time()
-                    t["last_output"] = output[:1000]
-                    break
-            save_tasks(all_tasks)
+            def _record_completion(all_tasks):
+                for t in all_tasks:
+                    if t.get("id") == task_id:
+                        t["last_run_status"] = "success" if success else "failed"
+                        t["last_run_duration"] = duration
+                        t["last_run_ts"] = time.time()
+                        t["last_output"] = output[:1000]
+                        break
+            update_tasks_atomic(_record_completion)
         except Exception as e:
             log(f"Error saving task completion status: {e}")
     finally:

@@ -235,6 +235,9 @@ class AntigravityDocumentsProvider : DocumentsProvider() {
         signal: CancellationSignal?
     ): ParcelFileDescriptor {
         val file = getFileForDocId(documentId)
+        if (!file.isFile) {
+            throw FileNotFoundException("Not a regular file: $documentId")
+        }
         val accessMode = ParcelFileDescriptor.parseMode(mode)
         return ParcelFileDescriptor.open(file, accessMode)
     }
@@ -313,9 +316,14 @@ class AntigravityDocumentsProvider : DocumentsProvider() {
         var target = File(parent, safeName)
         var counter = 1
         while (target.exists()) {
-            val base = safeName.substringBeforeLast('.', safeName)
-            val ext = safeName.substringAfterLast('.', "")
-            val numbered = if (ext.isNotEmpty() && ext != safeName) "$base ($counter).$ext" else "$base ($counter)"
+            val dotIdx = safeName.lastIndexOf('.')
+            val numbered = if (dotIdx > 0) {
+                val base = safeName.substring(0, dotIdx)
+                val ext = safeName.substring(dotIdx + 1)
+                "$base ($counter).$ext"
+            } else {
+                "$safeName ($counter)"
+            }
             target = File(parent, numbered)
             counter++
         }

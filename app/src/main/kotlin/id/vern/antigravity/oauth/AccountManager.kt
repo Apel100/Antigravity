@@ -159,7 +159,15 @@ object AccountManager {
             }
             root.put("accounts", arr)
             file.parentFile?.mkdirs()
-            file.writeText(root.toString(2), Charsets.UTF_8)
+            val payload = root.toString(2)
+            val tmpFile = File(file.parentFile, "${file.name}.tmp")
+            tmpFile.writeText(payload, Charsets.UTF_8)
+            tmpFile.setReadable(true, true)
+            tmpFile.setWritable(true, true)
+            if (!tmpFile.renameTo(file)) {
+                file.writeText(payload, Charsets.UTF_8)
+                tmpFile.delete()
+            }
             file.setReadable(true, true)
             file.setWritable(true, true)
         } catch (e: Exception) {
@@ -235,6 +243,10 @@ object AccountManager {
         val accounts = getAccounts(context)
         val target = accounts.firstOrNull { it.id.equals(accountId, ignoreCase = true) || it.email.equals(accountId, ignoreCase = true) }
             ?: return false
+        if (target.tokenJson.isBlank()) {
+            AppLogger.e("AccountManager", "Refusing to switch to ${target.email}: token unavailable (Keystore locked/unavailable)")
+            return false
+        }
 
         val updatedList = accounts.map {
             if (it.id == target.id) it.copy(lastUsedAt = System.currentTimeMillis()) else it
@@ -270,7 +282,9 @@ object AccountManager {
 
         if (newActiveId != null) {
             val next = accounts.first { it.id == newActiveId }
-            OAuthManager.writeRawTokenJson(context, next.tokenJson)
+            if (next.tokenJson.isNotBlank()) {
+                OAuthManager.writeRawTokenJson(context, next.tokenJson)
+            }
             val prefs = context.getSharedPreferences(OAuthManager.PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit()
                 .putString(OAuthManager.KEY_USER_EMAIL, next.email)

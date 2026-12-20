@@ -80,6 +80,7 @@ class BackgroundExecutionTest {
         assertFalse(TurnRecoveryManager.isEligibleForRecovery(valid.copy(isShellCommand = true), nowMs = now, isExecuting = false))
         assertFalse(TurnRecoveryManager.isEligibleForRecovery(valid.copy(autoResumeCount = TurnRecoveryManager.MAX_AUTO_RESUME_ATTEMPTS), nowMs = now, isExecuting = false))
         assertFalse(TurnRecoveryManager.isEligibleForRecovery(valid.copy(updatedAtMs = now - TurnRecoveryManager.MAX_RECOVERY_AGE_MS - 1L), nowMs = now, isExecuting = false))
+        assertTrue(TurnRecoveryManager.isEligibleForRecovery(valid.copy(updatedAtMs = now + 30_000L), nowMs = now, isExecuting = false))
     }
 
     @Test

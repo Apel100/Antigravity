@@ -34,9 +34,11 @@ object TerminalSessionManager {
     val isRunning = mutableStateOf(false)
     val sessionNames = mutableStateListOf("Session 1 (Bionic Shell)")
     val currentSessionName = mutableStateOf("Session 1 (Bionic Shell)")
+    @Volatile
     var currentWorkingDir: File? = null
     val sessionBuffers = mutableMapOf<String, MutableList<TerminalLine>>()
 
+    private val ptyStartLock = Any()
     private var initialized = false
     private var activeJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -73,7 +75,9 @@ object TerminalSessionManager {
 
     fun clear() {
         lines.clear()
-        sessionBuffers[currentSessionName.value]?.clear()
+        synchronized(sessionBuffers) {
+            sessionBuffers[currentSessionName.value]?.clear()
+        }
     }
 
     fun newSession() {
@@ -85,7 +89,9 @@ object TerminalSessionManager {
         val newBuf = mutableListOf<TerminalLine>()
         val startLine = TerminalLine(text = "[Session $nextNum (Bionic Shell) · PTY Ready]", isCommand = true)
         newBuf.add(startLine)
-        sessionBuffers[name] = newBuf
+        synchronized(sessionBuffers) {
+            sessionBuffers[name] = newBuf
+        }
         lines.clear()
         lines.add(startLine)
     }
@@ -120,18 +126,25 @@ object TerminalSessionManager {
     }
 
     fun saveCurrentSessionBuffer() {
-        val currentBuf = sessionBuffers.getOrPut(currentSessionName.value) { mutableListOf() }
-        currentBuf.clear()
-        currentBuf.addAll(lines)
+        synchronized(sessionBuffers) {
+            val currentBuf = sessionBuffers.getOrPut(currentSessionName.value) { mutableListOf() }
+            currentBuf.clear()
+            currentBuf.addAll(lines)
+        }
     }
 
     fun switchSession(name: String) {
         if (sessionNames.contains(name) && currentSessionName.value != name) {
             saveCurrentSessionBuffer()
             currentSessionName.value = name
+            if (name == AGY_SESSION_NAME) {
+                pendingAgyLines.clear()
+            }
+            val snapshot = synchronized(sessionBuffers) {
+                sessionBuffers.getOrPut(name) { mutableListOf() }.toList()
+            }
             lines.clear()
-            val targetBuf = sessionBuffers.getOrPut(name) { mutableListOf() }
-            lines.addAll(targetBuf)
+            lines.addAll(snapshot)
         }
     }
 
@@ -142,7 +155,7 @@ object TerminalSessionManager {
         return proc.isAlive
     }
 
-    private fun startPersistentPtyIfNeeded(context: Context, sessionName: String, workingDir: File?): Boolean {
+    private fun startPersistentPtyIfNeeded(context: Context, sessionName: String, workingDir: File?): Boolean = synchronized(ptyStartLock) {
         if (sessionName == AGY_SESSION_NAME) return false
         val existing = sessionProcesses[sessionName]
         if (existing != null && existing.isAlive && sessionWriters[sessionName] != null) return true
@@ -162,7 +175,7 @@ object TerminalSessionManager {
                 while (reader.read().also { ch = it } != -1) {
                     val c = ch.toChar()
                     if (c == '\r') {
-                        if (buf.isNotEmpty() && !buf.startsWith("__AGY_")) {
+                        if (buf.isNotEmpty() && !buf.startsWith("__AGY_") && !"__AGY_".startsWith(buf)) {
                             val partial = buf.toString()
                             buf.clear()
                             appendLineToSession(sessionName, partial, isError = false, isUpdate = activePartialLine)
@@ -178,7 +191,7 @@ object TerminalSessionManager {
                         activePartialLine = false
                     } else {
                         buf.append(c)
-                        if (!reader.ready() && buf.isNotEmpty() && !buf.startsWith("__AGY_")) {
+                        if (!reader.ready() && buf.isNotEmpty() && !buf.startsWith("__AGY_") && !"__AGY_".startsWith(buf)) {
                             val partial = buf.toString()
                             appendLineToSession(sessionName, partial, isError = false, isUpdate = activePartialLine)
                             activePartialLine = true
@@ -200,7 +213,7 @@ object TerminalSessionManager {
             name = "agy-pty-reader-$sessionName"
             start()
         }
-        return true
+        true
     }
 
     private fun handlePtyOutputLine(sessionName: String, rawLine: String, isUpdate: Boolean = false) {
@@ -273,16 +286,21 @@ object TerminalSessionManager {
 
         mainHandler.post {
             try {
-                val buf = sessionBuffers.getOrPut(targetSession) { mutableListOf() }
                 val newItem = TerminalLine(text = clean, isError = isError, rawAnsi = text)
-                if (isUpdate) {
-                    if (buf.isNotEmpty() && !buf.last().isCommand) {
-                        buf[buf.size - 1] = buf.last().copy(text = clean, isError = isError, rawAnsi = text)
+                synchronized(sessionBuffers) {
+                    val buf = sessionBuffers.getOrPut(targetSession) { mutableListOf() }
+                    if (isUpdate) {
+                        if (buf.isNotEmpty() && !buf.last().isCommand) {
+                            buf[buf.size - 1] = buf.last().copy(text = clean, isError = isError, rawAnsi = text)
+                        } else {
+                            buf.add(newItem)
+                        }
                     } else {
                         buf.add(newItem)
                     }
                     if (buf.size > 50000) buf.subList(0, buf.size - 50000).clear()
-
+                }
+                if (isUpdate) {
                     if (currentSessionName.value == targetSession) {
                         if (lines.isNotEmpty() && !lines.last().isCommand) {
                             lines[lines.size - 1] = lines.last().copy(text = clean, isError = isError, rawAnsi = text)
@@ -291,8 +309,6 @@ object TerminalSessionManager {
                         }
                     }
                 } else {
-                    buf.add(newItem)
-                    if (buf.size > 50000) buf.subList(0, buf.size - 50000).clear()
                     if (currentSessionName.value == targetSession) {
                         lines.add(newItem)
                     }
@@ -402,7 +418,9 @@ object TerminalSessionManager {
         val effectiveCwd = workingDir ?: currentWorkingDir
         val cmdLine = TerminalLine(text = "$ $trimmed", isCommand = true)
         lines.add(cmdLine)
-        sessionBuffers.getOrPut(effectiveSession) { mutableListOf() }.add(cmdLine)
+        synchronized(sessionBuffers) {
+            sessionBuffers.getOrPut(effectiveSession) { mutableListOf() }.add(cmdLine)
+        }
         history.add(trimmed)
         historyIndex.intValue = history.size
         commandInput.value = ""
@@ -460,13 +478,13 @@ object TerminalSessionManager {
             endPtyExecution(sessionName)
             val msg = TerminalLine(text = "^C", isError = true)
             lines.add(msg)
-            sessionBuffers[sessionName]?.add(msg)
+            synchronized(sessionBuffers) { sessionBuffers[sessionName]?.add(msg) }
             isRunning.value = false
         } else if (isRunning.value) {
             activeJob?.cancel()
             val msg = TerminalLine(text = "^C [Process terminated by user]", isError = true)
             lines.add(msg)
-            sessionBuffers[sessionName]?.add(msg)
+            synchronized(sessionBuffers) { sessionBuffers[sessionName]?.add(msg) }
             isRunning.value = false
         }
     }

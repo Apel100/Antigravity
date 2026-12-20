@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -122,13 +123,14 @@ object LspClientService {
         val input: OutputStream,
         val pendingResponses: ConcurrentHashMap<Int, JSONObject> = ConcurrentHashMap()
     ) {
-        val openedUris: MutableSet<String> = mutableSetOf()
+        val openedUris: MutableSet<String> = ConcurrentHashMap.newKeySet()
         val uriVersions: ConcurrentHashMap<String, Int> = ConcurrentHashMap()
         val ioLock = Any()
     }
 
     private val nextId = AtomicInteger(1)
     private val servers = ConcurrentHashMap<String, ManagedLspServer>()
+    private val serverStartLocks = ConcurrentHashMap<String, Any>()
 
     private val mutableDiagnosticsByUri = MutableStateFlow<Map<String, List<LspDiagnostic>>>(emptyMap())
     val diagnosticsByUri: StateFlow<Map<String, List<LspDiagnostic>>> = mutableDiagnosticsByUri.asStateFlow()
@@ -181,11 +183,13 @@ object LspClientService {
     fun toLspFileUri(file: File): String = normalizeFileUri(file.toURI().toString())
 
     private fun getOrStartServer(context: Context, languageId: String, workspaceRoot: File?): ManagedLspServer? {
-        val existing = servers[languageId]
-        if (existing != null && runCatching { existing.process.isAlive }.getOrDefault(false)) {
-            return existing
-        }
-        servers.remove(languageId)
+        val lock = serverStartLocks.computeIfAbsent(languageId) { Any() }
+        synchronized(lock) {
+            val existing = servers[languageId]
+            if (existing != null && runCatching { existing.process.isAlive }.getOrDefault(false)) {
+                return existing
+            }
+            servers.remove(languageId)
 
         val cmdPair = resolveServerCommand(context, languageId) ?: return null
         val (binPath, args) = cmdPair
@@ -238,6 +242,7 @@ object LspClientService {
         } catch (_: Exception) {
             null
         }
+        }
     }
 
     private fun startReaderThread(server: ManagedLspServer) {
@@ -286,7 +291,7 @@ object LspClientService {
                                 )
                             }
                             if (uri.isNotBlank()) {
-                                mutableDiagnosticsByUri.value = mutableDiagnosticsByUri.value + (uri to diags)
+                                mutableDiagnosticsByUri.update { it + (uri to diags) }
                             }
                         }
                     }
@@ -314,6 +319,7 @@ object LspClientService {
             if (resp != null) return resp
             Thread.sleep(25)
         }
+        server.pendingResponses.remove(id)
         return null
     }
 

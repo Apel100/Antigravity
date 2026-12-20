@@ -60,7 +60,6 @@ import id.vern.antigravity.service.AgyModelsService
 import id.vern.antigravity.service.CliModel
 import id.vern.antigravity.service.CloudCodeQuotaService
 import id.vern.antigravity.service.ConversationTitleGenerator
-import id.vern.antigravity.service.CustomApiModelsService
 import id.vern.antigravity.service.PermissionConfigService
 import id.vern.antigravity.service.PermissionGrantsState
 import id.vern.antigravity.service.PermissionRule
@@ -71,7 +70,6 @@ import id.vern.antigravity.service.McpServerItem
 import id.vern.antigravity.service.WakeLockHolder
 import id.vern.antigravity.service.TerminalLine
 import id.vern.antigravity.service.TerminalSessionManager
-import id.vern.antigravity.executor.CustomApiExecutor
 import id.vern.antigravity.executor.EngineExecutor
 import id.vern.antigravity.install.BootstrapInstaller
 import id.vern.antigravity.install.CoreUpdateManager
@@ -245,11 +243,6 @@ class AntigravityViewModel : ViewModel() {
         const val KEY_LAST_ACTIVE_CONV_ID = "ag_last_active_conv_id"
         const val KEY_CUSTOMIZATION_TRACKING = "ag_customization_tracking"
         const val KEY_CUSTOMIZATION_LAST_CHECK = "ag_customization_last_check"
-        const val KEY_CUSTOM_API_ENABLED = "ag_custom_api_enabled"
-        const val KEY_CUSTOM_API_BASE_URL = "ag_custom_api_base_url"
-        const val KEY_CUSTOM_API_KEY = "ag_custom_api_key"
-        const val KEY_CUSTOM_API_PROTOCOL = "ag_custom_api_protocol"
-        const val KEY_CUSTOM_API_MODELS_JSON = "ag_custom_api_models_json"
         const val KEY_KEEP_AWAKE_IN_BACKGROUND = "ag_keep_awake_in_background"
         const val KEY_AUTO_RESUME_INTERRUPTED = "ag_auto_resume_interrupted"
 
@@ -400,20 +393,6 @@ class AntigravityViewModel : ViewModel() {
     val permissionState: StateFlow<PermissionGrantsState> = settingsPreferencesDelegate.permissionState
     val installedRulesList: StateFlow<List<RuleItem>> = settingsPreferencesDelegate.installedRulesList
     val mcpServers: StateFlow<List<McpServerItem>> = settingsPreferencesDelegate.mcpServers
-    val customApiEnabled: StateFlow<Boolean> = settingsPreferencesDelegate.customApiEnabled
-    val customApiBaseUrl: StateFlow<String> = settingsPreferencesDelegate.customApiBaseUrl
-    val customApiKey: StateFlow<String> = settingsPreferencesDelegate.customApiKey
-    val customApiProtocol: StateFlow<String> = settingsPreferencesDelegate.customApiProtocol
-    val customApiModels: StateFlow<List<String>> = settingsPreferencesDelegate.customApiModels
-
-    private val mutableIsFetchingCustomApiModels = MutableStateFlow(false)
-    val isFetchingCustomApiModels: StateFlow<Boolean> = mutableIsFetchingCustomApiModels.asStateFlow()
-
-    private val mutableIsCheckingCustomApiQuota = MutableStateFlow(false)
-    val isCheckingCustomApiQuota: StateFlow<Boolean> = mutableIsCheckingCustomApiQuota.asStateFlow()
-
-    private val mutableCustomApiStatusMessage = MutableStateFlow<String?>(null)
-    val customApiStatusMessage: StateFlow<String?> = mutableCustomApiStatusMessage.asStateFlow()
 
     val isAuthenticating: StateFlow<Boolean> = authDelegate.isAuthenticating
     val authError: StateFlow<String?> = authDelegate.authError
@@ -675,7 +654,6 @@ class AntigravityViewModel : ViewModel() {
     private fun reconcileSelectionWithCatalog(prefs: android.content.SharedPreferences, catalog: List<CliModel>) {
         if (catalog.isEmpty()) return
         val currentId = selectedModelCliId.value
-        if (CustomApiModelsService.isCustomModelId(currentId)) return
         if (currentId != null && catalog.any { it.cliId == currentId }) return
         val currentName = selectedModel.value
         val family = catalog.filter { it.displayName == currentName }
@@ -726,13 +704,8 @@ class AntigravityViewModel : ViewModel() {
 
                 refreshCliModels(context)
                 val currentSelected = selectedModel.value
-                val isCustomSelected = CustomApiModelsService.isCustomModelId(selectedModelCliId.value)
 
-                val currentAvailability = if (isCustomSelected) {
-                    ModelAvailability.AVAILABLE
-                } else {
-                    quota?.availableModels?.firstOrNull { it.matches(currentSelected) }?.availability ?: ModelAvailability.UNKNOWN
-                }
+                val currentAvailability = quota?.availableModels?.firstOrNull { it.matches(currentSelected) }?.availability ?: ModelAvailability.UNKNOWN
                 if (currentAvailability == ModelAvailability.UNAVAILABLE) {
 
                     val fallback = defaultCatalogEntry()
@@ -874,84 +847,6 @@ class AntigravityViewModel : ViewModel() {
 
     fun setModel(context: Context, model: String, budget: String = thinkingBudget.value, cliId: String? = null) =
         settingsPreferencesDelegate.setModel(context, model, budget, cliId, mutableUserQuotaSummary.value, ::addLog)
-
-    fun saveCustomApiConfig(
-        context: Context,
-        enabled: Boolean,
-        baseUrl: String,
-        apiKey: String,
-        protocol: String
-    ) {
-        settingsPreferencesDelegate.setCustomApiConfig(context, enabled, baseUrl, apiKey, protocol, ::addLog)
-        mutableCustomApiStatusMessage.value = "Saved (${CustomApiModelsService.normalizeBaseUrl(baseUrl)})"
-    }
-
-    fun setCustomApiEnabled(context: Context, enabled: Boolean) =
-        settingsPreferencesDelegate.setCustomApiEnabled(context, enabled, ::addLog)
-
-    fun addCustomApiModel(context: Context, modelId: String) =
-        settingsPreferencesDelegate.addCustomApiModel(context, modelId)
-
-    fun removeCustomApiModel(context: Context, modelId: String) =
-        settingsPreferencesDelegate.removeCustomApiModel(context, modelId)
-
-    fun selectCustomApiModel(context: Context, modelId: String) {
-        val trimmed = modelId.trim()
-        if (trimmed.isEmpty()) return
-        if (!customApiEnabled.value) {
-            settingsPreferencesDelegate.setCustomApiEnabled(context, true, ::addLog)
-        }
-        if (customApiModels.value.none { it.equals(trimmed, ignoreCase = true) }) {
-            settingsPreferencesDelegate.addCustomApiModel(context, trimmed)
-        }
-        setModel(context, trimmed, "", CustomApiModelsService.toCustomCliId(trimmed))
-    }
-
-    fun fetchCustomApiModels(
-        context: Context,
-        baseUrlOverride: String? = null,
-        apiKeyOverride: String? = null
-    ) {
-        if (mutableIsFetchingCustomApiModels.value) return
-        val targetBaseUrl = baseUrlOverride ?: customApiBaseUrl.value
-        val targetKey = apiKeyOverride ?: customApiKey.value
-        viewModelScope.launch {
-            mutableIsFetchingCustomApiModels.value = true
-            mutableCustomApiStatusMessage.value = null
-            try {
-                val (models, err) = CustomApiModelsService.fetchModels(targetBaseUrl, targetKey)
-                if (models.isNotEmpty()) {
-                    settingsPreferencesDelegate.setCustomApiModels(context, models)
-                    mutableCustomApiStatusMessage.value = "Loaded ${models.size} models from endpoint"
-                    addLog("CustomAPI", "Fetched ${models.size} models from $targetBaseUrl")
-                } else {
-                    mutableCustomApiStatusMessage.value = err ?: "No models returned"
-                    addLog("CustomAPI", "Model fetch failed: ${err ?: "empty"}")
-                }
-            } finally {
-                mutableIsFetchingCustomApiModels.value = false
-            }
-        }
-    }
-
-    fun checkCustomApiQuota(
-        baseUrlOverride: String? = null,
-        apiKeyOverride: String? = null
-    ) {
-        if (mutableIsCheckingCustomApiQuota.value) return
-        val targetBaseUrl = baseUrlOverride ?: customApiBaseUrl.value
-        val targetKey = apiKeyOverride ?: customApiKey.value
-        viewModelScope.launch {
-            mutableIsCheckingCustomApiQuota.value = true
-            try {
-                val (ok, summary) = CustomApiModelsService.checkKeyQuota(targetBaseUrl, targetKey)
-                mutableCustomApiStatusMessage.value = summary
-                addLog("CustomAPI", "Quota check ($ok): $summary")
-            } finally {
-                mutableIsCheckingCustomApiQuota.value = false
-            }
-        }
-    }
 
     fun setThinkingBudget(context: Context, budget: String) =
         settingsPreferencesDelegate.setThinkingBudget(context, budget)
@@ -1228,11 +1123,6 @@ class AntigravityViewModel : ViewModel() {
         gitStatusDelegate.generateCommitMessage(
             context = context,
             workspacePath = workspacePath.value,
-            customApiEnabled = customApiEnabled.value,
-            customBaseUrl = customApiBaseUrl.value,
-            customApiKey = customApiKey.value,
-            customProtocol = customApiProtocol.value,
-            customModelId = selectedModelCliId.value?.takeIf { it.isNotBlank() } ?: selectedModel.value,
             cliModelId = selectedModelCliId.value?.takeIf { it.isNotBlank() }
         )
 
@@ -1499,11 +1389,9 @@ class AntigravityViewModel : ViewModel() {
                 mutableUserQuotaSummary.value = null
                 mutableCodeAssistTier.value = null
                 mutableCliModels.value = emptyList()
-                if (!CustomApiModelsService.isCustomModelId(selectedModelCliId.value)) {
-                    settingsPreferencesDelegate.setSelectedModelCliIdDirect(null)
-                    settingsPreferencesDelegate.setSelectedModelDirect("")
-                    settingsPreferencesDelegate.setThinkingBudgetDirect("")
-                }
+                settingsPreferencesDelegate.setSelectedModelCliIdDirect(null)
+                settingsPreferencesDelegate.setSelectedModelDirect("")
+                settingsPreferencesDelegate.setThinkingBudgetDirect("")
                 CloudCodeQuotaService.restartLocalLanguageServer(context)
                 restartCoreService(context)
             },
@@ -3005,32 +2893,23 @@ class AntigravityViewModel : ViewModel() {
         }
 
         addLog("Chat", "User prompt: ${effectiveContent.take(150)}")
-        val vmForAuth = uiVm()
-        var usingCustomModel = CustomApiModelsService.isCustomModelId(vmForAuth.selectedModelCliId.value)
-        if (!isShellCommand && !usingCustomModel && !OAuthManager.hasToken(context)) {
-            if (vmForAuth.customApiEnabled.value && vmForAuth.customApiKey.value.isNotBlank()) {
-                val defaultCustom = vmForAuth.customApiModels.value.firstOrNull()
-                    ?: CustomApiModelsService.DEFAULT_CUSTOM_MODELS.first()
-                vmForAuth.selectCustomApiModel(context, defaultCustom)
-                usingCustomModel = true
-            } else {
-                authDelegate.showGoogleSignInDialog()
-                val assistantMsg = ChatMessage(
-                    id = UUID.randomUUID().toString(),
-                    role = MessageRole.ASSISTANT,
-                    content = context.getString(R.string.chat_auth_required_error),
-                    status = MessageStatus.SENT,
-                    thinking = null
-                )
-                val finalMessages = updatedMessages + assistantMsg
-                updateConvMessages(convId) { finalMessages }
-                conversationManagerDelegate.updateConversationHistoryDirect { list ->
-                    list.map { if (it.id == convId) it.copy(messageCount = finalMessages.size) else it }
-                }
-                saveConversationHistory(context)
-                saveMessagesForConversation(context, convId, finalMessages)
-                return
+        if (!isShellCommand && !OAuthManager.hasToken(context)) {
+            authDelegate.showGoogleSignInDialog()
+            val assistantMsg = ChatMessage(
+                id = UUID.randomUUID().toString(),
+                role = MessageRole.ASSISTANT,
+                content = context.getString(R.string.chat_auth_required_error),
+                status = MessageStatus.SENT,
+                thinking = null
+            )
+            val finalMessages = updatedMessages + assistantMsg
+            updateConvMessages(convId) { finalMessages }
+            conversationManagerDelegate.updateConversationHistoryDirect { list ->
+                list.map { if (it.id == convId) it.copy(messageCount = finalMessages.size) else it }
             }
+            saveConversationHistory(context)
+            saveMessagesForConversation(context, convId, finalMessages)
+            return
         }
 
         executeAiTurn(context, effectiveContent, convId, currentAttachments, autoTitleSeed)
@@ -3040,8 +2919,7 @@ class AntigravityViewModel : ViewModel() {
         context: Context,
         convId: String,
         prompt: String,
-        attachments: List<AttachedFile>,
-        readToolName: String = "view_file"
+        attachments: List<AttachedFile>
     ): String {
         if (attachments.isEmpty()) return prompt
         val stagedAttachments = mutableListOf<Triple<String, String, String>>()
@@ -3086,12 +2964,12 @@ class AntigravityViewModel : ViewModel() {
                 append("   Path: $path\n")
                 append("   MIME: $mime\n")
                 if (mime.startsWith("image/")) {
-                    append("   Action: Call the `$readToolName` tool with path=\"$path\" to inspect this image.\n")
+                    append("   Action: Call the `view_file` tool with AbsolutePath=\"$path\" to inspect this image.\n")
                 } else {
-                    append("   Action: Call the `$readToolName` tool with path=\"$path\" to inspect this file.\n")
+                    append("   Action: Call the `view_file` tool with AbsolutePath=\"$path\" to inspect this file.\n")
                 }
             }
-            append("MANDATORY: You must inspect the attached file(s) with the `$readToolName` tool before answering.\n\n")
+            append("MANDATORY: You must inspect the attached file(s) with the `view_file` tool before answering.\n\n")
             append("### USER REQUEST\n")
             append(if (prompt.isNotBlank()) prompt else "Please inspect the attached file(s) and assist the user.")
         }
@@ -3283,7 +3161,6 @@ class AntigravityViewModel : ViewModel() {
             activeTurnStates.remove(targetConvId)
             activeExecutionJobs.remove(targetConvId)?.cancel()
             executingConversations.remove(targetConvId)
-            CustomApiExecutor.cancelTurn(targetConvId)
             EngineExecutor.cancelAcpSession(targetConvId)
             updateConvMessages(targetConvId) { list ->
                 list.map { msg ->
@@ -3307,7 +3184,6 @@ class AntigravityViewModel : ViewModel() {
             activeExecutionJobs.values.forEach { it.cancel() }
             activeExecutionJobs.clear()
             executingConversations.clear()
-            CustomApiExecutor.cancelAllTurns()
             EngineExecutor.stopUserAgyProcesses()
             executionWakeLock.release(force = true)
             mutableChatMessages.update { list ->
@@ -3355,7 +3231,7 @@ class AntigravityViewModel : ViewModel() {
             if (root.exists() && File(root, ".git").exists()) {
                 EngineExecutor.executeCommand(
                     context,
-                    "cd '${root.absolutePath}' && (git restore --staged . 2>/dev/null || true) && (git restore . 2>/dev/null || git checkout -- . 2>/dev/null || true)"
+                    "cd ${GitStatusDelegate.shellQuote(root.absolutePath)} && (git restore --staged . 2>/dev/null || true) && (git restore . 2>/dev/null || git checkout -- . 2>/dev/null || true)"
                 ) { _, _ -> }
             }
             withContext(Dispatchers.Main) {
@@ -3377,7 +3253,7 @@ class AntigravityViewModel : ViewModel() {
             .firstOrNull { it.role == MessageRole.USER }
             ?: return
 
-        if (!CustomApiModelsService.isCustomModelId(uiVm().selectedModelCliId.value) && !OAuthManager.hasToken(context)) {
+        if (!OAuthManager.hasToken(context)) {
             authDelegate.showGoogleSignInDialog()
             return
         }
@@ -3461,8 +3337,6 @@ class AntigravityViewModel : ViewModel() {
         val notification = ForegroundNotification.beginExecution(
             appContext.getString(R.string.notification_agent_working)
         )
-        val rawSelectedCliIdSnapshot = uiVm().selectedModelCliId.value?.trim().orEmpty()
-        val isCustomApiTurn = !isShellTurn && CustomApiModelsService.isCustomModelId(rawSelectedCliIdSnapshot)
         val job = executionScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             executionWakeLock.acquire(appContext, EXECUTION_WAKELOCK_MS)
             var wakeLockRenewJob: Job? = null
@@ -3520,21 +3394,6 @@ class AntigravityViewModel : ViewModel() {
                             } else msg
                         }
                     }
-                } else if (isCustomApiTurn) {
-                    executeCustomApiTurn(
-                        appContext = appContext,
-                        convId = convId,
-                        initialAssistantMsgId = initialAssistantMsgId,
-                        turnState = turnState,
-                        notification = notification,
-                        prompt = prompt,
-                        rawCliId = rawSelectedCliIdSnapshot,
-                        priorMessagesBeforeCurrentTurn = priorMessagesBeforeCurrentTurn,
-                        attachments = attachments,
-                        validWsDir = validWsDir,
-                        convProjectPath = convProjectPath,
-                        autoTitleSeed = autoTitleSeed
-                    )
                 } else {
 
                     val initialPromptWithAttachments = stageAttachmentsAndBuildPrompt(appContext, convId, prompt, attachments)
@@ -4647,7 +4506,7 @@ class AntigravityViewModel : ViewModel() {
                 if (!wasStoppedByUser) {
                     vm.processNextQueuedMessage(appContext, convId)
                 }
-                if (!isCustomApiTurn && OAuthManager.hasToken(appContext)) {
+                if (OAuthManager.hasToken(appContext)) {
                     vm.refreshUserQuota(appContext)
                 }
             }
@@ -4655,295 +4514,6 @@ class AntigravityViewModel : ViewModel() {
         activeExecutionJobs[convId] = job
         job.invokeOnCompletion { ForegroundNotification.endExecution(notification) }
         job.start()
-    }
-
-    private suspend fun executeCustomApiTurn(
-        appContext: Context,
-        convId: String,
-        initialAssistantMsgId: String,
-        turnState: ActiveTurnState,
-        notification: ForegroundNotification.Execution,
-        prompt: String,
-        rawCliId: String,
-        priorMessagesBeforeCurrentTurn: List<ChatMessage>,
-        attachments: List<AttachedFile>,
-        validWsDir: File?,
-        convProjectPath: String?,
-        autoTitleSeed: String?
-    ) {
-        val vm = uiVm()
-        val modelId = CustomApiModelsService.rawModelId(rawCliId)
-        val baseUrl = vm.customApiBaseUrl.value
-        val apiKey = vm.customApiKey.value
-        val protocol = vm.customApiProtocol.value
-
-        val stagedPrompt = stageAttachmentsAndBuildPrompt(
-            context = appContext,
-            convId = convId,
-            prompt = prompt,
-            attachments = attachments,
-            readToolName = "read_file"
-        )
-        val convTitleForMemory = vm.conversationHistory.value.firstOrNull { it.id == convId }?.title
-            ?: vm.conversationTitle.value
-        val projectPathForMemory = validWsDir?.absolutePath ?: convProjectPath ?: vm.workspacePath.value
-        val turnContextPrep = ProjectContextMemoryService.prepareContextForTurn(
-            context = appContext,
-            convId = convId,
-            title = convTitleForMemory,
-            projectPath = projectPathForMemory,
-            cliSessionId = null,
-            priorMessages = priorMessagesBeforeCurrentTurn
-        )
-
-        addLog("CustomAPI", "Turn started: model='$modelId', protocol='$protocol', baseUrl='$baseUrl'")
-        TerminalSessionManager.ensureAgyLiveSession(autoSwitch = false)
-        TerminalSessionManager.appendAgyLine("[API] Turn started (model: $modelId)", isCommand = true)
-        if (validWsDir != null) {
-            addLog("CustomAPI", "Workspace: ${validWsDir.absolutePath}")
-            TerminalSessionManager.appendAgyLine("Working Directory: ${validWsDir.absolutePath}")
-        }
-
-        val effectiveProj = validWsDir?.absolutePath ?: vm.workspacePath.value
-        val currentSec = effectiveSecurityPreset(effectiveProj)
-        val nonWsPolicy = effectiveNonWorkspaceAccess(effectiveProj)
-        val netPolicy = effectiveInternetAccess(effectiveProj)
-        val netAllowlist = vm.browserAllowlist.value
-        val thoughtSb = StringBuilder()
-        var thoughtStartMs = 0L
-        var lastStreamUpdateMs = 0L
-        var lastStepUpdateMs = 0L
-        var lastDiskCheckpointMs = maybeSaveExecutionCheckpoint(appContext, convId, 0L, minIntervalMs = 0L)
-
-        val customMemMode = vm.contextMemoryMode.value
-        val customProjMemory = when {
-            customMemMode.equals(ProjectContextMemoryService.MEMORY_MODE_OFF, ignoreCase = true) -> null
-            customMemMode.equals(ProjectContextMemoryService.MEMORY_MODE_PC_CLEAN, ignoreCase = true) -> {
-                if (priorMessagesBeforeCurrentTurn.isEmpty()) null else turnContextPrep.projectMemory.take(1500).takeIf { it.isNotBlank() }
-            }
-            else -> turnContextPrep.projectMemory.takeIf { it.isNotBlank() }
-        }
-        val result = CustomApiExecutor.executeTurn(
-            context = appContext,
-            baseUrl = baseUrl,
-            apiKey = apiKey,
-            protocol = protocol,
-            modelId = modelId,
-            prompt = stagedPrompt,
-            priorMessages = priorMessagesBeforeCurrentTurn,
-            attachments = attachments,
-            workingDir = validWsDir,
-            securityPreset = currentSec,
-            projectMemoryContext = customProjMemory,
-            conversationId = convId,
-            nonWorkspaceFileAccess = nonWsPolicy,
-            internetAccess = netPolicy,
-            internetAllowlistRaw = netAllowlist,
-            onPermissionRequest = { promptReq ->
-                val latch = java.util.concurrent.CountDownLatch(1)
-                permissionDecision = null
-                permissionLatch = latch
-                activePermissionPrompt = promptReq
-                uiVm().mutablePendingPermissionPrompt.value = promptReq
-                latch.await(180_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
-                activePermissionPrompt = null
-                uiVm().mutablePendingPermissionPrompt.value = null
-                permissionDecision
-            },
-            onQuestionRequest = { questionReq ->
-                val latch = java.util.concurrent.CountDownLatch(1)
-                questionAnswers = null
-                questionLatch = latch
-                activeQuestionPrompt = questionReq
-                uiVm().mutablePendingQuestionPrompt.value = questionReq
-                latch.await(300_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
-                activeQuestionPrompt = null
-                uiVm().mutablePendingQuestionPrompt.value = null
-                questionAnswers
-            },
-            onSubagentUpdate = { sub ->
-                uiVm().mutableRunningSubagents.update { list ->
-                    val idx = list.indexOfFirst { it.id == sub.id }
-                    if (idx >= 0) list.toMutableList().apply { set(idx, sub) }
-                    else list + sub
-                }
-            },
-            onStepUpdate = { step ->
-                if (!step.isCompleted) {
-                    val notifText = when (step.kind) {
-                        AgentStepKind.COMMAND -> appContext.getString(R.string.notification_agent_command, step.title)
-                        AgentStepKind.EDITED -> appContext.getString(R.string.notification_agent_edit, "${step.title} ${step.diff ?: ""}".trim())
-                        AgentStepKind.ANALYZED -> appContext.getString(R.string.notification_agent_read, "${step.title} ${step.lines ?: ""}".trim())
-                        AgentStepKind.SEARCH -> appContext.getString(R.string.notification_agent_search, step.title)
-                        else -> step.title
-                    }
-                    ForegroundNotification.updateExecution(notification, notifText)
-                    TerminalSessionManager.appendAgyLine("> ${step.title}", isCommand = true)
-                } else if (!step.detail.isNullOrBlank()) {
-                    TerminalSessionManager.appendAgyLine(step.detail.take(400))
-                }
-                val now = System.currentTimeMillis()
-                if (step.isCompleted || now - lastStepUpdateMs > 250L) {
-                    lastStepUpdateMs = now
-                    synchronized(turnState.lock) {
-                        if (turnState.outputSb.isNotEmpty()) turnState.needParagraphBreak = true
-                    }
-                    updateConvMessages(convId) { list ->
-                        list.map { msg ->
-                            if (msg.id == initialAssistantMsgId) {
-                                val baseSteps = msg.steps.map {
-                                    if (it.kind == AgentStepKind.THOUGHT && !it.isCompleted) it.copy(isCompleted = true) else it
-                                }
-                                val existingIdx = baseSteps.indexOfFirst { it.id == step.id }
-                                val updatedSteps = if (existingIdx >= 0) {
-                                    baseSteps.toMutableList().apply { set(existingIdx, step) }
-                                } else {
-                                    baseSteps + step
-                                }
-                                msg.copy(steps = updatedSteps)
-                            } else msg
-                        }
-                    }
-                    if (step.isCompleted) {
-                        lastDiskCheckpointMs = maybeSaveExecutionCheckpoint(appContext, convId, lastDiskCheckpointMs, minIntervalMs = 2_000L)
-                    }
-                }
-            },
-            onThinkingDelta = { delta ->
-                if (thoughtStartMs == 0L) thoughtStartMs = System.currentTimeMillis()
-                thoughtSb.append(delta)
-                if (thoughtSb.length > MAX_THOUGHT_DETAIL_CHARS) {
-                    thoughtSb.delete(0, thoughtSb.length - MAX_THOUGHT_DETAIL_CHARS)
-                }
-                val now = System.currentTimeMillis()
-                if (now - lastStepUpdateMs > 200L) {
-                    lastStepUpdateMs = now
-                    val thoughtText = thoughtSb.toString()
-                    val durSec = ((now - thoughtStartMs) / 1000L).toInt().coerceAtLeast(1)
-                    val thoughtStep = AgentExecutionStep(
-                        id = "custom_thought_$initialAssistantMsgId",
-                        kind = AgentStepKind.THOUGHT,
-                        title = "Thought",
-                        detail = thoughtText,
-                        durationSeconds = durSec,
-                        isCompleted = false
-                    )
-                    updateConvMessages(convId) { list ->
-                        list.map { msg ->
-                            if (msg.id == initialAssistantMsgId) {
-                                val existingIdx = msg.steps.indexOfFirst { it.id == thoughtStep.id }
-                                val updatedSteps = if (existingIdx >= 0) {
-                                    msg.steps.toMutableList().apply { set(existingIdx, thoughtStep) }
-                                } else {
-                                    msg.steps + thoughtStep
-                                }
-                                msg.copy(thinking = thoughtText, steps = updatedSteps)
-                            } else msg
-                        }
-                    }
-                }
-            },
-            onTextDelta = { delta ->
-                ForegroundNotification.updateExecution(notification, appContext.getString(R.string.notification_agent_responding))
-                val currentOutput = synchronized(turnState.lock) {
-                    if (turnState.needParagraphBreak && turnState.outputSb.isNotEmpty() &&
-                        !turnState.outputSb.endsWith("\n") && !delta.startsWith("\n")
-                    ) {
-                        turnState.outputSb.append("\n\n")
-                    }
-                    turnState.needParagraphBreak = false
-                    turnState.outputSb.append(delta)
-                    turnState.outputSb.toString()
-                }
-                val now = System.currentTimeMillis()
-                if (now - lastStreamUpdateMs > 180L) {
-                    lastStreamUpdateMs = now
-                    updateConvMessages(convId) { list ->
-                        list.map { msg ->
-                            if (msg.id == initialAssistantMsgId) msg.copy(content = currentOutput) else msg
-                        }
-                    }
-                    lastDiskCheckpointMs = maybeSaveExecutionCheckpoint(appContext, convId, lastDiskCheckpointMs)
-                }
-            },
-            onDiagnosticLog = { msg ->
-                addLog("CustomAPI", msg)
-                TerminalSessionManager.appendAgyLine("[API] $msg")
-            }
-        )
-
-        val elapsedSec = ((System.currentTimeMillis() - turnState.currentTurnStartMs) / 1000L).coerceAtLeast(1L)
-        val durText = if (elapsedSec >= 60) "${elapsedSec / 60}m" else "${elapsedSec}s"
-        val turnChanges = computeTurnFileChanges(appContext, validWsDir?.absolutePath)
-
-        val finalThinking = (result.finalThinking ?: thoughtSb.toString().trim().ifBlank { null })
-            ?.let { truncateStepDetail(it, MAX_THOUGHT_DETAIL_CHARS) }
-        val finalText = when {
-            result.errorMessage != null && result.finalText.isBlank() -> result.errorMessage
-            result.errorMessage != null -> "${result.finalText}\n\n**Error:** ${result.errorMessage}"
-            result.finalText.isNotBlank() -> result.finalText
-            else -> synchronized(turnState.lock) { turnState.outputSb.toString().trim() }.ifBlank {
-                appContext.getString(R.string.chat_task_completed)
-            }
-        }
-
-        addLog("CustomAPI", "Turn completed ($durText, exit=${result.exitCode}). Output: ${finalText.take(150)}")
-        TerminalSessionManager.appendAgyLine("[API] Turn completed ($durText)")
-
-        updateConvMessages(convId) { list ->
-            list.map { msg ->
-                if (msg.id == initialAssistantMsgId) {
-                    val finalizedSteps = msg.steps.map { step ->
-                        val maxLen = if (step.kind == AgentStepKind.THOUGHT) MAX_THOUGHT_DETAIL_CHARS else MAX_STEP_DETAIL_CHARS
-                        val finalized = step.copy(
-                            detail = truncateStepDetail(step.detail, maxLen),
-                            isCompleted = true
-                        )
-                        if (finalized.kind == AgentStepKind.THOUGHT && finalThinking != null && thoughtStartMs > 0L) {
-                            finalized.copy(
-                                detail = finalThinking,
-                                durationSeconds = ((System.currentTimeMillis() - thoughtStartMs) / 1000L).toInt().coerceAtLeast(1)
-                            )
-                        } else finalized
-                    }
-                    val summaryParts = mutableListOf<String>()
-                    if (finalizedSteps.any { it.kind == AgentStepKind.ANALYZED }) summaryParts.add("Explored file")
-                    if (finalizedSteps.any { it.kind == AgentStepKind.COMMAND }) summaryParts.add("ran commands")
-                    if (finalizedSteps.any { it.kind == AgentStepKind.EDITED } || (turnChanges != null && turnChanges.totalFiles > 0)) summaryParts.add("edited file")
-                    msg.copy(
-                        status = if (result.exitCode == 0) MessageStatus.SENT else MessageStatus.ERROR,
-                        content = finalText,
-                        thinking = finalThinking,
-                        durationText = durText,
-                        actionSummary = if (summaryParts.isNotEmpty()) summaryParts.joinToString(", ") else null,
-                        fileChanges = turnChanges,
-                        steps = finalizedSteps
-                    )
-                } else msg
-            }
-        }
-
-        if (vm.notifyOnCompletion.value) {
-            val activeTitle = vm.conversationHistory.value.firstOrNull { it.id == convId }?.title
-                ?: vm.conversationTitle.value
-            AgentCompletionNotification.notifyTurnFinished(
-                context = appContext,
-                conversationTitle = activeTitle,
-                responsePreview = finalText,
-                durationText = durText,
-                isError = result.exitCode != 0
-            )
-        }
-
-        if (autoTitleSeed != null && result.exitCode == 0 && finalText.isNotBlank()) {
-            vm.launchContextualAutoTitle(
-                context = appContext,
-                convId = convId,
-                expectedCurrentTitle = autoTitleSeed,
-                userPrompt = prompt,
-                assistantResponse = finalText
-            )
-        }
     }
 
     private fun launchContextualAutoTitle(
@@ -4956,25 +4526,13 @@ class AntigravityViewModel : ViewModel() {
         val appContext = context.applicationContext ?: context
         AntigravityApp.getApplicationScope(appContext).launch(Dispatchers.IO) {
             try {
-                val activeCliId = selectedModelCliId.value
-                val generated = if (CustomApiModelsService.isCustomModelId(activeCliId)) {
-                    CustomApiExecutor.generateQuickTitle(
-                        baseUrl = customApiBaseUrl.value,
-                        apiKey = customApiKey.value,
-                        protocol = customApiProtocol.value,
-                        modelId = activeCliId.orEmpty(),
-                        userPrompt = userPrompt,
-                        assistantResponse = assistantResponse
-                    )
-                } else {
-                    ConversationTitleGenerator.generateContextualTitle(
-                        context = context,
-                        userPrompt = userPrompt,
-                        assistantResponse = assistantResponse,
-                        availableModels = mutableCliModels.value,
-                        fallbackModelId = activeCliId
-                    )
-                } ?: return@launch
+                val generated = ConversationTitleGenerator.generateContextualTitle(
+                    context = context,
+                    userPrompt = userPrompt,
+                    assistantResponse = assistantResponse,
+                    availableModels = mutableCliModels.value,
+                    fallbackModelId = selectedModelCliId.value
+                ) ?: return@launch
 
                 val currentStoredTitle = conversationHistory.value.firstOrNull { it.id == convId }?.title
                 if (currentStoredTitle != expectedCurrentTitle) {

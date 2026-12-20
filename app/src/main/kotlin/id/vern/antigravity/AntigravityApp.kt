@@ -87,7 +87,7 @@ class AntigravityApp : Application() {
             val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
 
             val crashDetails = buildString {
-                appendLine("[Aplikasi Terhenti (Force Close)]")
+                appendLine("[Application Stopped (Force Close)]")
                 appendLine("Timestamp: $time")
                 appendLine("Thread: ${thread.name}")
                 appendLine("Exception: ${exception.javaClass.name}")

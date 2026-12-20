@@ -37,23 +37,33 @@ object NetworkDownloader {
                         connectTimeout = CONNECT_TIMEOUT
                         readTimeout = READ_TIMEOUT
                         requestMethod = "GET"
-                        instanceFollowRedirects = true
+                        instanceFollowRedirects = false
                         setRequestProperty("User-Agent", userAgent)
                         if (existingSize > 0L) {
                             setRequestProperty("Range", "bytes=$existingSize-")
                         }
                     }
 
-                    val code = conn.responseCode
+                    val code = try {
+                        conn.responseCode
+                    } catch (e: Exception) {
+                        conn.disconnect()
+                        throw e
+                    }
                     if (code in 300..399) {
                         val location = conn.getHeaderField("Location")
                         conn.disconnect()
+                        conn = null
                         if (!location.isNullOrBlank()) {
-                            currentUrl = if (location.startsWith("http://") || location.startsWith("https://")) {
+                            val nextUrl = if (location.startsWith("http://") || location.startsWith("https://")) {
                                 location
                             } else {
                                 URL(targetUrl, location).toString()
                             }
+                            if (!nextUrl.startsWith("http://", true) && !nextUrl.startsWith("https://", true)) {
+                                throw IOException("Unsupported redirect scheme: $nextUrl")
+                            }
+                            currentUrl = nextUrl
                             redirectCount++
                             continue
                         }
@@ -62,6 +72,7 @@ object NetworkDownloader {
                 }
 
                 val finalConn = conn ?: throw IllegalStateException("Failed connecting to $url")
+                try {
                 val responseCode = finalConn.responseCode
                 val appendMode: Boolean
                 val totalLength: Long
@@ -117,8 +128,10 @@ object NetworkDownloader {
                         onProgress?.invoke(totalRead, totalLength)
                     }
                 }
-                finalConn.disconnect()
                 return true
+                } finally {
+                    finalConn.disconnect()
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Download attempt $attempt failed for $url: ${e.message}")
                 if (attempt >= maxAttempts) throw e
@@ -139,30 +152,46 @@ object NetworkDownloader {
     ): Pair<Int, String?> {
         return try {
             var currentUrl = url
+            val initialHost = URL(url).host.lowercase()
             var redirectCount = 0
             var conn: HttpURLConnection? = null
 
             while (redirectCount < MAX_REDIRECTS) {
                 val targetUrl = URL(currentUrl)
+                val sameOrigin = targetUrl.host.lowercase() == initialHost
                 conn = (targetUrl.openConnection() as HttpURLConnection).apply {
                     this.connectTimeout = connectTimeout
                     this.readTimeout = readTimeout
                     requestMethod = "GET"
-                    instanceFollowRedirects = true
+                    instanceFollowRedirects = false
                     setRequestProperty("User-Agent", userAgent)
-                    headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                    headers.forEach { (k, v) ->
+                        if (sameOrigin || (!k.equals("Authorization", true) && !k.equals("Cookie", true))) {
+                            setRequestProperty(k, v)
+                        }
+                    }
                 }
 
-                val code = conn.responseCode
+                val code = try {
+                    conn.responseCode
+                } catch (e: Exception) {
+                    conn.disconnect()
+                    throw e
+                }
                 if (code in 300..399) {
                     val location = conn.getHeaderField("Location")
                     conn.disconnect()
+                    conn = null
                     if (!location.isNullOrBlank()) {
-                        currentUrl = if (location.startsWith("http://") || location.startsWith("https://")) {
+                        val nextUrl = if (location.startsWith("http://") || location.startsWith("https://")) {
                             location
                         } else {
                             URL(targetUrl, location).toString()
                         }
+                        if (!nextUrl.startsWith("http://", true) && !nextUrl.startsWith("https://", true)) {
+                            return Pair(-1, null)
+                        }
+                        currentUrl = nextUrl
                         redirectCount++
                         continue
                     }
@@ -171,14 +200,17 @@ object NetworkDownloader {
             }
 
             val finalConn = conn ?: return Pair(-1, null)
-            val code = finalConn.responseCode
-            val body = if (code in 200..299) {
-                finalConn.inputStream.bufferedReader().use { it.readText() }
-            } else {
-                finalConn.errorStream?.bufferedReader()?.use { it.readText() }
+            try {
+                val code = finalConn.responseCode
+                val body = if (code in 200..299) {
+                    finalConn.inputStream.bufferedReader().use { it.readText() }
+                } else {
+                    finalConn.errorStream?.bufferedReader()?.use { it.readText() }
+                }
+                Pair(code, body)
+            } finally {
+                finalConn.disconnect()
             }
-            finalConn.disconnect()
-            Pair(code, body)
         } catch (e: Exception) {
             Log.e(TAG, "httpGetString failed for $url: ${e.message}")
             Pair(-1, null)
